@@ -74,6 +74,15 @@ class Plot:
     markers: list[Marker] = field(default_factory=list)
     xlim: tuple[float, float | None] | None = None
     ylim: tuple[float, float | None] | None = None
+    name: str | None = None       # short tab label (defaults to the title)
+
+    def to_dict(self) -> dict:
+        return {"title": self.title, "name": self.name, "xlabel": self.xlabel, "ylabel": self.ylabel,
+                "series": [{"x": np.asarray(s.x, float).tolist(), "y": np.asarray(s.y, float).tolist(),
+                            "label": s.label, "kind": s.kind} for s in self.series],
+                "markers": [{"orientation": m.orientation, "value": float(m.value), "label": m.label,
+                             "style": m.style} for m in self.markers],
+                "xlim": self.xlim, "ylim": self.ylim}
 
 
 @dataclass
@@ -81,6 +90,7 @@ class ModuleResult:
     values: list[Value]
     plot: Plot | None = None
     warnings: list[str] = field(default_factory=list)
+    extra_plots: list[Plot] = field(default_factory=list)    # shown as further tabs (e.g. ESF, LSF)
     rois: Any = None              # ROI geometry the module wants shown after the run (e.g. refined centre)
     data: Any = None              # native result object (NPS, TTF, ...), used for export
 
@@ -88,14 +98,8 @@ class ModuleResult:
         """JSON-serialisable description (everything except ``data``)."""
         out: dict[str, Any] = {"values": [v.to_dict() for v in self.values], "warnings": list(self.warnings)}
         if self.plot is not None:
-            p = self.plot
-            out["plot"] = {
-                "title": p.title, "xlabel": p.xlabel, "ylabel": p.ylabel,
-                "series": [{"x": np.asarray(s.x, float).tolist(), "y": np.asarray(s.y, float).tolist(),
-                            "label": s.label, "kind": s.kind} for s in p.series],
-                "markers": [{"orientation": m.orientation, "value": float(m.value), "label": m.label,
-                             "style": m.style} for m in p.markers],
-                "xlim": p.xlim, "ylim": p.ylim}
+            out["plot"] = self.plot.to_dict()
+        out["extra_plots"] = [p.to_dict() for p in self.extra_plots]
         return out
 
 

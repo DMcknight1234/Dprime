@@ -3,6 +3,7 @@ import pytest
 from scipy.ndimage import gaussian_filter
 
 from imquest import NPS, measure_nps, measure_ttf
+from imquest.measure.ttf import find_rod_center, hann_window, smooth_esf
 
 
 def test_measure_nps_white_noise():
@@ -47,38 +48,115 @@ def test_nps_synthesis_roundtrip():
     assert np.mean(np.abs(got.nps[m] - expect[m]) / expect[m]) < 0.15
 
 
-def _synthetic_rod(psize=0.5, n=128, radius=6.0, sigma=0.6, contrast=100.0, noise=2.0,
-                   center=(63.7, 64.3), nslices=5, seed=0):
-    k = 8                                                  # supersampling factor
+def _synthetic_rod(psize=0.5, n=160, diameter=25.4, sigma=0.6, contrast=100.0, noise=2.0,
+                   center=(79.7, 80.3), nslices=5, seed=0, drift=(0.0, 0.0)):
+    k = 9                                                  # odd supersampling: pixel centres sampled exactly
     hp = psize / k
     yy, xx = np.mgrid[0:n * k, 0:n * k]
-    r = np.hypot((xx + 0.5) * hp - (center[0] + 0.5) * psize,
-                 (yy + 0.5) * hp - (center[1] + 0.5) * psize)
-    disc = contrast * (r <= radius)
-    blurred = gaussian_filter(disc, sigma / hp)
-    img = blurred[k // 2::k, k // 2::k]                    # point-sample at pixel centres
     rng = np.random.default_rng(seed)
-    return img + rng.normal(0, noise, (nslices, n, n)), (psize, n, center)
+    out = []
+    for s in range(nslices):
+        cx, cy = center[0] + drift[0] * s, center[1] + drift[1] * s
+        r = np.hypot((xx + 0.5) * hp - (cx + 0.5) * psize, (yy + 0.5) * hp - (cy + 0.5) * psize)
+        img = gaussian_filter(contrast * (r <= diameter / 2), sigma / hp)[k // 2::k, k // 2::k]
+        out.append(img + rng.normal(0, noise, img.shape) if noise else img)
+    return np.array(out), (psize, n, center)
 
 
-def test_measure_ttf_gaussian_psf():
+def _true_f(sigma, level):
+    return np.sqrt(np.log(1 / level) / (2 * np.pi**2)) / sigma
+
+
+def _pe(ttf, sigma, psize):
+    """Chen et al. Eq. 4 (1-D): integrated |TTF - truth| / integrated truth, up to Nyquist."""
+    m = ttf.f <= 1 / (2 * psize)
+    true = np.exp(-2 * np.pi**2 * sigma**2 * ttf.f[m] ** 2)
+    return np.trapezoid(np.abs(ttf.ttf[m] - true), ttf.f[m]) / np.trapezoid(true, ttf.f[m])
+
+
+def test_find_rod_center_subpixel():
+    imgs, (ps, n, c) = _synthetic_rod(noise=0.0, nslices=1)
+    assert find_rod_center(imgs[0], (76, 84), 25.4, ps) == pytest.approx(c, abs=0.01)
+    noisy, _ = _synthetic_rod(noise=20.0, nslices=1, seed=3)          # CNR 5
+    assert find_rod_center(noisy[0], (76, 84), 25.4, ps) == pytest.approx(c, abs=0.2)
+    dark = -imgs[0]                                                   # an air rod (negative contrast)
+    assert find_rod_center(dark, (76, 84), 25.4, ps) == pytest.approx(c, abs=0.01)
+    with pytest.raises(ValueError, match="inside the image"):
+        find_rod_center(imgs[0], (20, 80), 25.4, ps)
+
+
+def test_smooth_esf_is_monotonic_least_squares():
+    y = np.array([0.0, 0.2, 0.1, 0.5, 0.45, 1.0, 1.1, 1.0])
+    z = smooth_esf(y)
+    assert np.all(np.diff(z) >= -1e-12)
+    assert z[1] == pytest.approx(0.15) and z[2] == pytest.approx(0.15)      # pooled violators
+    loose = smooth_esf(y, tolerance=0.06)
+    assert np.all(np.diff(loose) >= -0.06 - 1e-12)
+    assert loose[6] > loose[7]                        # small overshoot (edge enhancement) kept
+    assert np.sum((loose - y) ** 2) <= np.sum((z - y) ** 2)
+
+
+def test_hann_window():
+    w = hann_window(11, 5, 5)
+    assert w[5] == 1 and w[0] == 0 and w[10] == 0 and w[4] == pytest.approx(w[6])
+    assert np.all(hann_window(11, 5, 2)[:3] == 0)
+
+
+def test_measure_ttf_noise_free_is_exact():
     sigma = 0.6
-    imgs, (ps, n, c) = _synthetic_rod(sigma=sigma)
-    ttf = measure_ttf(imgs, center=(64, 64), roi_radius=12.0, rod_radius=4.0, psize=ps)
+    imgs, (ps, n, c) = _synthetic_rod(sigma=sigma, noise=0.0, nslices=1)
+    ttf = measure_ttf(imgs, (76, 84), roi_radius=25.4, rod_diameter=25.4, psize=ps)
     assert ttf.ttf[0] == pytest.approx(1.0)
-    assert ttf.contrast == pytest.approx(100.0, rel=0.03)
-    assert ttf.noise == pytest.approx(2.0, rel=0.1)                    # per-slice background SD
-    assert ttf.stats["n_slices"] == 5
-    assert ttf.stats["center"][0] == pytest.approx(c[0], abs=0.3)
-    f50 = np.sqrt(np.log(2) / (2 * np.pi**2)) / sigma
-    f10 = np.sqrt(np.log(10) / (2 * np.pi**2)) / sigma
-    assert ttf.f50 == pytest.approx(f50, rel=0.08)
-    assert ttf.f10 == pytest.approx(f10, rel=0.10)
+    assert ttf.f50 == pytest.approx(_true_f(sigma, 0.5), rel=0.01)
+    assert ttf.f10 == pytest.approx(_true_f(sigma, 0.1), rel=0.02)
+    assert _pe(ttf, sigma, ps) < 0.01
+    assert ttf.stats["center"] == pytest.approx(c, abs=0.01)
+    assert ttf.stats["edge_radius"] == pytest.approx(12.7, abs=0.05)              # ESF 50 % crossing
+    assert ttf.contrast == pytest.approx(100.0, rel=0.01)
 
 
-def test_measure_ttf_sharper_psf_has_higher_f50():
-    a, (ps, *_ ) = _synthetic_rod(sigma=0.5)
-    b, _ = _synthetic_rod(sigma=0.9)
-    fa = measure_ttf(a, (64, 64), 12.0, 4.0, ps).f50
-    fb = measure_ttf(b, (64, 64), 12.0, 4.0, ps).f50
-    assert fa > fb
+def test_measure_ttf_noisy_multi_slice():
+    sigma = 0.6
+    imgs, (ps, n, c) = _synthetic_rod(sigma=sigma, noise=10.0)            # CNR 10 per slice, 5 slices
+    ttf = measure_ttf(imgs, (76, 84), 25.4, 25.4, ps)
+    st = ttf.stats
+    assert st["n_slices"] == 5 and len(st["centers"]) == 5
+    assert ttf.noise == pytest.approx(10.0, rel=0.1)                       # per-slice background SD
+    assert st["cnr"] == pytest.approx(10.0, rel=0.1)
+    assert st["cnr_effective"] == pytest.approx(10.0 * np.sqrt(5), rel=0.1)
+    assert st["slices_for_cnr15"] == 3                                     # Chen et al. Eq. 5: (15/10)^2
+    assert _pe(ttf, sigma, ps) < 0.10                                      # Chen et al.: < 10 % at CNR >= 15
+    assert np.all(np.diff(st["profiles"]["esf"]) >= -1e-12)               # smoothed ESF is monotonic
+
+
+def test_each_denoising_step_reduces_error():
+    sigma, errs = 0.6, {}
+    configs = {"none": dict(smooth=False, hann=False), "smooth": dict(smooth=True, hann=False),
+               "hann": dict(smooth=False, hann=True), "both": dict(smooth=True, hann=True)}
+    for name, kw in configs.items():
+        errs[name] = np.mean([_pe(measure_ttf(_synthetic_rod(sigma=sigma, noise=20.0, nslices=1, seed=s)[0],
+                                              (76, 84), 25.4, 25.4, 0.5, **kw), sigma, 0.5) for s in range(8)])
+    assert errs["both"] < errs["smooth"] < errs["none"] and errs["both"] < errs["hann"] < errs["none"]
+    assert errs["both"] < 0.6 * errs["none"]
+
+
+def test_center_modes_with_a_tilted_rod():
+    imgs, (ps, *_) = _synthetic_rod(noise=5.0, nslices=6, drift=(0.4, 0.0))
+    per = measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, center_mode="per slice")
+    fit = measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, center_mode="linear fit")
+    mean = measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, center_mode="mean")
+    xs = np.array(per.stats["centers"])[:, 0]
+    assert np.diff(xs) == pytest.approx(0.4, abs=0.1)                      # follows the drift
+    assert np.array(fit.stats["centers"])[:, 0] == pytest.approx(79.7 + 0.4 * np.arange(6), abs=0.1)
+    assert len({tuple(c) for c in mean.stats["centers"]}) == 1
+    assert mean.f50 < per.f50                                              # one centre blurs the edge
+
+
+def test_measure_ttf_validation():
+    imgs, (ps, *_) = _synthetic_rod(noise=0.0, nslices=1)
+    with pytest.raises(ValueError, match="ROI radius"):
+        measure_ttf(imgs, (76, 84), 14.0, 25.4, ps)
+    with pytest.raises(ValueError, match="bin width"):
+        measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, bin_fraction=0)
+    with pytest.raises(ValueError, match="centre mode"):
+        measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, center_mode="median")

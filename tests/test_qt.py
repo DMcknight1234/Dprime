@@ -43,16 +43,22 @@ def test_paramform_is_built_from_the_schema(qapp):
     assert size.suffix() == " px"
     px = f.widget("pixel_size_x")
     assert isinstance(px, QDoubleSpinBox) and px.minimum() > 0 and px.suffix() == " mm"
-    assert isinstance(ParamForm(TTFParams).widget("refine_center"), QCheckBox)
+    tf = ParamForm(TTFParams)
+    assert isinstance(tf.widget("smooth_esf"), QCheckBox)
+    combo = tf.widget("center_mode")                            # Literal -> combo box
+    assert [combo.itemText(i) for i in range(combo.count())] == ["per slice", "linear fit", "mean"]
+    combo.setCurrentText("linear fit")
+    assert tf.model().center_mode == "linear fit"
+    tf.set_values(center_mode="mean")
+    assert tf.values()["center_mode"] == "mean"
     seen = []
     f.changed.connect(seen.append)
     size.setValue(96)
     assert seen == ["roi_size"] and f.model().roi_size == 96
     f.set_values(roi_size=32, pixel_size_x=0.5)                 # programmatic updates do not emit
     assert seen == ["roi_size"] and f.values()["pixel_size_x"] == pytest.approx(0.5)
-    ttf = ParamForm(TTFParams)
-    r = ttf.widget("inner_ratio")
-    assert 0 < r.minimum() and r.maximum() < 1                  # exclusive bounds (gt/lt) respected
+    d = tf.widget("rod_diameter")
+    assert d.minimum() > 0 and d.suffix() == " mm"              # exclusive lower bound (gt) respected
 
 
 def test_main_window_has_a_tab_per_module(window):
@@ -92,21 +98,24 @@ def test_ttf_workflow_and_roi_resync(window, demo):
     assert p.load_path(str(demo["ttf"]))
     p._double_clicked(258, 249)
     cx, cy, r = p.circle_geometry()
-    assert (cx, cy) == pytest.approx((258, 249)) and r == pytest.approx(12 / 0.7)
-    p.set_circle(258, 249, 13)
+    assert (cx, cy) == pytest.approx((258, 249)) and r == pytest.approx(25.4 / 0.7)   # ROI radius = diameter
+    assert p._inner.rect().width() / 2 == pytest.approx(12.7 / 0.7)                  # nominal rod outline
     res = p.run()
     assert p.table.rowCount() == len(res.values) and res.data.stats["n_slices"] == 8
     cx, cy, r = p.circle_geometry()
-    assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px"], abs=0.6) and r == pytest.approx(13)
-    # the inner circle follows the ratio parameter
-    p.form.widget("inner_ratio").setValue(0.3)
-    rect = p._inner.rect()
-    assert rect.width() / 2 == pytest.approx(13 * 0.3)
-    # a poorly placed ROI produces a warning banner (inner circle outside the rod)
-    p.form.widget("inner_ratio").setValue(0.5)
-    p.set_circle(258, 249, 20)
+    assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px"], abs=0.1)        # moved to the found centre
+    assert [p.plot_tabs.tabText(i) for i in range(p.plot_tabs.count())] == ["TTF", "ESF", "LSF"]
+    # the rod outline follows the diameter parameter
+    p.form.widget("rod_diameter").setValue(20.0)
+    assert p._inner.rect().width() / 2 == pytest.approx(10.0 / 0.7)
+    # a wrong diameter produces a warning banner; the extra plot tabs survive a re-run
+    p.plot_tabs.setCurrentIndex(2)
     p.run()
-    assert not p.banner.isHidden() and "inner circle" in p.banner.text()
+    assert not p.banner.isHidden() and "rod diameter" in p.banner.text()
+    assert p.plot_tabs.currentIndex() == 2
+    p.form.widget("rod_diameter").setValue(25.4)
+    p.form.widget("center_mode").setCurrentText("linear fit")
+    assert p.run() is not None and p.banner.isHidden()
 
 
 def test_reload_clears_state_without_errors(window, demo):
@@ -137,7 +146,7 @@ def test_window_level_sync(window, demo):
 def test_theme_switch_and_hover_and_export(window, demo, tmp_path):
     p = window.panels[1]
     p.load_path(str(demo["ttf"]))
-    p.set_circle(258, 249, 13)
+    p._double_clicked(258, 249)
     p.run()
     window.set_theme("light")
     assert window.settings.value("theme") == "light" and p.theme.name == "light"

@@ -47,7 +47,8 @@ def write_demo_dicoms(folder: str | Path, size: int = 512, psize: float = 0.7, n
     """Write two demo series, each ``n_slices`` axial slices with independent noise:
 
     * ``<folder>/nps/`` - a uniform region with correlated noise (sigma = 15 HU)
-    * ``<folder>/ttf/`` - a 6 mm, 120 HU rod blurred by a Gaussian PSF (sigma = 0.6 mm), noise sigma = 6 HU
+    * ``<folder>/ttf/`` - a 25.4 mm (Mercury-phantom) rod, 120 HU, blurred by a Gaussian PSF
+      (sigma = 0.6 mm), noise sigma = 6 HU
 
     Returns the two folder paths and the ground truth used to generate them.
     """
@@ -57,10 +58,10 @@ def write_demo_dicoms(folder: str | Path, size: int = 512, psize: float = 0.7, n
     shape = f * np.exp(-(f / 0.35) ** 2)
     nps_noise, rod_noise = 15.0, 6.0
 
-    # rod: radius 6 mm, 120 HU, Gaussian PSF sigma 0.6 mm, at an off-grid centre
-    sigma, radius, contrast = 0.6, 6.0, 120.0
+    # rod: diameter 25.4 mm, 120 HU, Gaussian PSF sigma 0.6 mm, at an off-grid centre
+    sigma, radius, contrast = 0.6, 12.7, 120.0
     cx, cy = size / 2 + 4.3, size / 2 - 5.2                      # pixel coordinates
-    half, k = 64, 8                                              # local window (px) and supersampling
+    half, k = 64, 9                     # local window (px), odd supersampling: pixel centres are sampled exactly
     x0, y0 = int(cx) - half, int(cy) - half
     hp = psize / k
     yy, xx = np.mgrid[0:2 * half * k, 0:2 * half * k]
@@ -86,7 +87,7 @@ def write_demo_dicoms(folder: str | Path, size: int = 512, psize: float = 0.7, n
         out[name] = d
 
     out["truth"] = {"nps_noise_HU": nps_noise, "rod_noise_HU": rod_noise, "psize_mm": psize,
-                    "n_slices": n_slices, "rod_center_px": (cx, cy), "rod_radius_mm": radius,
+                    "n_slices": n_slices, "rod_center_px": (cx, cy), "rod_diameter_mm": 2 * radius,
                     "rod_contrast_HU": contrast, "psf_sigma_mm": sigma,
                     "f50_expected": float(np.sqrt(np.log(2) / (2 * np.pi**2)) / sigma)}
     return out

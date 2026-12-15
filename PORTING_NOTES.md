@@ -31,12 +31,17 @@ match the MATLAB numbers exactly:
 - `imquest_Dprime.args` listed `model` twice; dropped.
 - Randomness is explicit (`rng=` seed) instead of MATLAB's global RNG.
 
-## Known limitation: single-image TTF is noise-sensitive
-`measure_ttf` differentiates a raw radially binned ESF. On the noisy demo slice (CNR about 20) the same
-image gave f50 = 0.26 mm⁻¹ with a 9 mm ROI radius and 0.39 mm⁻¹ with a 12 mm radius (true 0.31). Over eight
-noise realisations the scatter is about ±10 % and the mean shifts with ROI size. Noise-free data is
-accurate to about 2 %. Averaging slices (now supported) roughly halves the scatter: over ten realisations of the 8-slice demo,
-f50 = 0.301 ± 0.022 mm⁻¹ from all slices versus 0.288 ± 0.038 mm⁻¹ from one (true 0.312). Slices are averaged
-about a single refined centre, so a rod that is tilted relative to the scan axis will blur the averaged
-edge; keep the range short for such phantoms. An ESF fit (as in the published circular-edge method) and a
-comparison with MATLAB output are the remaining steps for the TTF.
+## TTF measurement (replaces the original re-implementation)
+The in-plane TTF now follows Chen et al., Med. Phys. 41(7) 071909 (2014), section 2.B, with the rod centre
+found per slice by cross-correlation with an idealised disk (see the README for the steps and validation).
+Choices the paper leaves open, made here:
+- ROI radius defaults to the rod diameter ("ROI twice the size of the insert diameter").
+- Plateaus for the contrast: rod interior within half the radius; background in the outer half of the
+  annulus between the rod edge and the ROI. Background noise is the mean per-slice SD there.
+- Monotonic smoothing is solved exactly (isotonic regression); the tolerance is applied per bin, as the
+  paper describes ("between consecutive points"). Bins are unweighted, as in the paper's chi-squared.
+- Hann window: centred on the LSF peak (5-bin smoothed to find it), half-width = the largest that fits
+  symmetrically inside the ROI. The paper does not state the width; Fig. 4(h) shows a window spanning the
+  whole profile.
+- Reported edge radius = the ESF's 50 % crossing (the LSF peak of a pixel-sampled radial ESF is ragged).
+Still to compare against the MATLAB imQuest output on real phantom data.

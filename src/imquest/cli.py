@@ -32,7 +32,8 @@ def _cmd_nps(a) -> None:
 def _cmd_ttf(a) -> None:
     ct = load_ct_series(a.dicom_dir, a.series_uid)
     vol, rng = _slice_range(ct, a.z_range)
-    ttf = measure_ttf(vol, _floats(a.center), a.roi_radius, a.rod_radius, ct.psize[0],
+    roi = a.roi_radius if a.roi_radius is not None else a.rod_diameter      # Chen et al.: ROI radius = diameter
+    ttf = measure_ttf(vol, _floats(a.center), roi, a.rod_diameter, ct.psize[0], center_mode=a.center_mode,
                       slice_thickness=ct.slice_thickness, series_uid=ct.series_uid, slices=rng)
     ttf.save(a.out)
     print(json.dumps({"contrast_HU": ttf.contrast, "f10": ttf.f10, "f50": ttf.f50, "out": a.out}))
@@ -61,11 +62,12 @@ def main(argv: list[str] | None = None) -> int:
                     help="ROI in pixels (repeatable)")
     sp.set_defaults(func=_cmd_nps)
 
-    sp = sub.add_parser("ttf", help="measure the in-plane TTF from a circular edge")
+    sp = sub.add_parser("ttf", help="measure the in-plane TTF of a rod insert (Chen et al. 2014)")
     common(sp)
     sp.add_argument("--center", required=True, metavar="CX,CY", help="rod centre in pixels")
-    sp.add_argument("--roi-radius", type=float, required=True, help="mm")
-    sp.add_argument("--rod-radius", type=float, required=True, help="mm (inside the rod)")
+    sp.add_argument("--rod-diameter", type=float, required=True, help="nominal rod diameter in mm")
+    sp.add_argument("--roi-radius", type=float, help="ROI radius in mm (default: the rod diameter)")
+    sp.add_argument("--center-mode", default="per slice", choices=["per slice", "linear fit", "mean"])
     sp.set_defaults(func=_cmd_ttf)
 
     sp = sub.add_parser("dprime", help="compute the detectability index")

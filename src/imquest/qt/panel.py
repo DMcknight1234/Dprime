@@ -11,7 +11,8 @@ from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QPen
 from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
                                QHBoxLayout, QHeaderView, QInputDialog, QLabel, QProgressDialog, QPushButton,
-                               QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 from ..image import LoadedImage, auto_window, load_image
 from ..io import MultipleSeriesError, SeriesInfo
@@ -217,14 +218,15 @@ class ModulePanel(QWidget):
         self.banner.setMargin(8)
         self.banner.hide()
         lay.addWidget(self.banner)
-        self.plot_widget = pg.PlotWidget()
+        self.plot_tabs = QTabWidget()
+        self.plot_tabs.setTabBarAutoHide(True)                  # tabs appear only for extra plots (ESF, LSF)
+        self.plot_tabs.setDocumentMode(True)
+        self.plot_widget = self._new_plot_widget()
         self.plot_item = self.plot_widget.getPlotItem()
-        self.plot_item.showGrid(x=True, y=True, alpha=0.25)
-        for name in ("left", "bottom"):
-            self.plot_item.getAxis(name).enableAutoSIPrefix(False)      # show 0.5, not "500 (x0.001)"
-        self.plot_item.addLegend(offset=(-8, 8))
         self.plot_item.setTitle("No measurement yet")
-        lay.addWidget(self.plot_widget, 5)
+        self.plot_tabs.addTab(self.plot_widget, self.module.title)
+        self._extra_plot_widgets: list[pg.PlotWidget] = []
+        lay.addWidget(self.plot_tabs, 5)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["Quantity", "Value", "Unit"])
         self.table.verticalHeader().hide()
@@ -233,9 +235,11 @@ class ModulePanel(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         hh = self.table.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)     # names always readable
+        hh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)              # long values wrap
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setWordWrap(True)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lay.addWidget(self.table, 4)
         row = QHBoxLayout()
         self.copy_btn = QPushButton("Copy values")
@@ -248,16 +252,32 @@ class ModulePanel(QWidget):
         lay.addLayout(row)
         return w
 
+    @staticmethod
+    def _new_plot_widget() -> pg.PlotWidget:
+        w = pg.PlotWidget()
+        pi = w.getPlotItem()
+        pi.showGrid(x=True, y=True, alpha=0.25)
+        for name in ("left", "bottom"):
+            pi.getAxis(name).enableAutoSIPrefix(False)          # show 0.5, not "500 (x0.001)"
+        pi.addLegend(offset=(-8, 8))
+        return w
+
+    def _theme_plot_widget(self, w: pg.PlotWidget) -> None:
+        th = self.theme
+        w.setBackground(th.plot_bg)
+        pi = w.getPlotItem()
+        for name in ("left", "bottom"):
+            ax = pi.getAxis(name)
+            ax.setPen(th.plot_fg)
+            ax.setTextPen(th.plot_fg)
+        pi.legend.setLabelTextColor(th.plot_fg)
+
     # ---------------------------------------------------------------- theme
     def apply_theme(self, theme: Theme) -> None:
         self.theme = theme
         self.viewer.set_theme(theme.plot_bg, theme.plot_fg)
-        self.plot_widget.setBackground(theme.plot_bg)
-        for name in ("left", "bottom"):
-            ax = self.plot_item.getAxis(name)
-            ax.setPen(theme.plot_fg)
-            ax.setTextPen(theme.plot_fg)
-        self.plot_item.legend.setLabelTextColor(theme.plot_fg)
+        for w in [self.plot_widget, *self._extra_plot_widgets]:
+            self._theme_plot_widget(w)
         pen = pg.mkPen(theme.roi, width=2)
         for r in self._rects:
             r.setPen(pen)
@@ -266,7 +286,7 @@ class ModulePanel(QWidget):
             self._inner.setPen(self._inner_pen())
             self._center_mark.setPen(pen)
         if self.result is not None and self.result.plot is not None:
-            self._draw_plot(self.result.plot)
+            self._draw_plots(self.result)
         else:
             self.plot_item.setTitle("No measurement yet", color=theme.plot_fg)
         self._style_banner()
@@ -547,11 +567,12 @@ class ModulePanel(QWidget):
         if g is None:
             return
         cx, cy, r = g
-        try:
-            ratio = float(self.form.values().get("inner_ratio", 0.5))
-        except Exception:                                   # noqa: BLE001
-            ratio = 0.5
-        vx, vy, ri = cx + VIEW_OFFSET, cy + VIEW_OFFSET, r * ratio
+        vals = self.form.values()
+        if "rod_diameter" in vals and vals.get("pixel_size", 0) > 0:
+            ri = vals["rod_diameter"] / 2 / vals["pixel_size"]      # nominal rod edge
+        else:
+            ri = r * float(vals.get("inner_ratio", 0.5))
+        vx, vy = cx + VIEW_OFFSET, cy + VIEW_OFFSET
         self._inner.setRect(QRectF(vx - ri, vy - ri, 2 * ri, 2 * ri))
         self._center_mark.setData([vx], [vy])
 
@@ -579,7 +600,7 @@ class ModulePanel(QWidget):
     def _param_changed(self, name: str) -> None:
         if name == "roi_size" and self._rects:
             self._resize_rects(self.form.values()["roi_size"])
-        elif name == "inner_ratio":
+        elif name in ("inner_ratio", "rod_diameter", "pixel_size"):
             self._update_inner()
 
     # ------------------------------------------------------------- running
@@ -612,6 +633,9 @@ class ModulePanel(QWidget):
         self.plot_item.clear()
         self.plot_item.legend.clear()
         self.plot_item.setTitle("No measurement yet", color=self.theme.plot_fg)
+        while self.plot_tabs.count() > 1:
+            self.plot_tabs.removeTab(1)
+        self.plot_tabs.setCurrentIndex(0)
 
     def _show_result(self, result: ModuleResult) -> None:
         self.table.setRowCount(len(result.values))
@@ -621,8 +645,9 @@ class ModulePanel(QWidget):
                 if j == 1:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(i, j, item)
+        self.table.resizeRowsToContents()
         if result.plot is not None:
-            self._draw_plot(result.plot)
+            self._draw_plots(result)
         if result.rois is not None and self.module.roi_kind is ROIKind.CIRCLE:
             self.set_circle(*result.rois)                    # ROI moves to the refined centre
         if result.warnings:
@@ -631,8 +656,25 @@ class ModulePanel(QWidget):
             self._hide_banner()
         self.message.emit(f"{self.module.title} measured")
 
-    def _draw_plot(self, plot: Plot) -> None:
-        pi, th = self.plot_item, self.theme
+    def _draw_plots(self, result: ModuleResult) -> None:
+        """Main plot in the first tab, extra plots (e.g. ESF, LSF) in further tabs."""
+        current = self.plot_tabs.currentIndex()
+        self._draw_plot(result.plot, self.plot_item)
+        self.plot_tabs.setTabText(0, result.plot.name or self.module.title)
+        while len(self._extra_plot_widgets) < len(result.extra_plots):
+            w = self._new_plot_widget()
+            self._theme_plot_widget(w)
+            self._extra_plot_widgets.append(w)
+        while self.plot_tabs.count() > 1:
+            self.plot_tabs.removeTab(1)
+        for plot, w in zip(result.extra_plots, self._extra_plot_widgets):
+            self._draw_plot(plot, w.getPlotItem())
+            self.plot_tabs.addTab(w, plot.name or plot.title)
+        self.plot_tabs.setCurrentIndex(current if current < self.plot_tabs.count() else 0)
+
+    def _draw_plot(self, plot: Plot, pi=None) -> None:
+        pi = self.plot_item if pi is None else pi
+        th = self.theme
         pi.clear()
         pi.legend.clear()
         pi.legend.setLabelTextColor(th.plot_fg)

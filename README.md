@@ -34,9 +34,12 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
   x, y and HU under the cursor.
 * **NPS**: double-click a uniform area to add a square ROI. Drag to move; drag a handle to resize (all ROIs
   stay the same size and the *ROI size* parameter follows); right-click an ROI to remove it.
-* **TTF**: double-click the rod centre to place the ROI circle, drag its handle to resize. The dashed inner
-  circle (*Inner circle ratio*) must lie fully inside the rod and the rod edge must lie between the two
-  circles - a warning banner appears otherwise. *Measure* moves the ROI to the refined centre.
+* **TTF**: set the *Rod diameter* (25.4 mm for the Mercury phantom), then double-click the rod centre. The
+  solid circle is the ROI (radius = rod diameter, as in Chen et al.); the dashed circle is the nominal rod
+  edge. The exact centre of every slice is found automatically and the ROI moves to it. The *ESF* and
+  *LSF* tabs show the binned/smoothed ESF and the LSF with its Hann window, and the TTF plot also shows the
+  TTF without ESF/LSF denoising for comparison. A banner warns if the effective CNR is below 15 (with the
+  number of slices needed), if the edge is not where the rod diameter puts it, or if the centre wanders.
 * **Results**: plot, a values table (*Copy values*), and *Export…* to CSV or NPZ. `F5` measures,
   `Ctrl+O` opens, `Ctrl+E` exports, `Ctrl+0` fits the view. *View ▸ Dark/Light theme* (remembered).
 
@@ -44,10 +47,41 @@ Try it without data:
 
     python -c "from imquest.demo import write_demo_dicoms; write_demo_dicoms('demo')"
 
-creates two 8-slice series: `demo/nps/` (uniform, sigma = 15 HU) and `demo/ttf/` (6 mm rod, 120 HU,
-noise 6 HU, PSF sigma = 0.6 mm, so the true f50 is about 0.31 mm⁻¹). Open either folder; on the TTF tab,
-double-click near pixel (258, 249). Over ten noise realisations of this demo, f50 from all 8 slices is
-0.301 ± 0.022 mm⁻¹ and from one slice 0.288 ± 0.038 mm⁻¹.
+creates two 8-slice series: `demo/nps/` (uniform, sigma = 15 HU) and `demo/ttf/` (25.4 mm rod, 120 HU,
+noise 6 HU, PSF sigma = 0.6 mm, so the true f50 is 0.312 mm⁻¹). Open either folder; on the TTF tab,
+double-click near pixel (258, 249).
+
+## TTF method
+
+`measure_ttf` follows Chen et al., *Med. Phys.* 41(7), 071909 (2014), section 2.B:
+
+1. **Rod centre per slice** - maximum of the cross-correlation between the image and an idealised disk of
+   the rod diameter, at whole-pixel then 10x-upsampled resolution (plus a parabola fit). Accurate to
+   0.001 px on noise-free images and about 0.05 px at CNR 5. *Centre*: `per slice` (default), `linear fit`
+   (straight line through the slices: steadier at low CNR, follows a tilted rod) or `mean`.
+2. **Slice averaging** (Chen step 1) - every pixel's distance from *its own slice's* centre is computed and
+   the samples of all slices are pooled: exact alignment, no image re-interpolation.
+3. **ESF** in radial bins of 1/10 pixel (Chen step 2); empty bins near the centre are interpolated.
+4. **Edge-preserving smoothing** (Chen step 3) - the closest monotonic curve in the least-squares sense,
+   optionally allowing each point to fall by up to *Monotonic tolerance* % of the contrast below its
+   neighbour to keep edge enhancement (Chen et al. used 0-3 %).
+5. **LSF** = derivative of the ESF, multiplied by a **Hann window** centred on its peak (Chen step 4), as
+   wide as fits symmetrically inside the ROI.
+6. **TTF** = |DFT of the windowed LSF|, normalised to 1 at f = 0.
+
+Each step can be switched off. Validation on simulated rods (Gaussian PSF sigma 0.6 mm, 0.7 mm pixels),
+percent error against the true TTF up to Nyquist (Chen Eq. 4), mean ± SD over 20 noise realisations:
+
+| CNR per slice | slices | no denoising | ESF smoothing | Hann | both |
+|---|---|---|---|---|---|
+| 10 | 1 | 20.0 ± 5.8 % | 9.9 ± 6.4 % | 7.2 ± 2.4 % | **4.8 ± 1.8 %** |
+| 5  | 1 | 42.7 ± 11.8 % | 17.1 ± 10.6 % | 15.0 ± 4.3 % | **9.0 ± 3.4 %** |
+| 5  | 8 | 25.3 ± 8.9 % | 8.0 ± 6.7 % | 5.5 ± 1.0 % | **3.1 ± 1.3 %** |
+| 3  | 1 | 93.5 ± 80.6 % | 27.2 ± 13.4 % | 44.3 ± 45.6 % | **14.1 ± 6.0 %** |
+| 3  | 8 | 45.0 ± 26.1 % | 14.8 ± 7.4 % | 9.3 ± 1.8 % | **5.1 ± 2.5 %** |
+
+Noise-free: f50 0.3128 vs 0.3123 mm⁻¹ true, error 0.2 %. A rod drifting 0.3 px per slice (8 slices, CNR 5):
+error 3.2 % with per-slice centres, 12.0 % with a single mean centre.
 
 ## Architecture
 
@@ -91,7 +125,7 @@ from imquest import load_ct_series, measure_nps, measure_ttf, TaskFunction, Dete
 
 ct = load_ct_series("path/to/dicom_dir")                      # HU volume + geometry
 nps = measure_nps(ct.volume[10:20], [(100, 100, 64, 64)], ct.psize)
-ttf = measure_ttf(ct.volume[30:35], center=(256, 240), roi_radius=12, rod_radius=5, psize=ct.psize[0])
+ttf = measure_ttf(ct.volume[30:35], center=(256, 240), roi_radius=25.4, rod_diameter=25.4, psize=ct.psize[0])
 det = Detectability(TaskFunction(diameter=5, contrast=15), ttf, nps, model="NPWE")
 print(det.dprime, det.auc)
 ```
@@ -99,7 +133,7 @@ print(det.dprime, det.auc)
 ## CLI
 
     imquest nps   DICOM_DIR --roi 100,100,64,64 --roi 300,100,64,64 --out nps.npz
-    imquest ttf   DICOM_DIR --center 256,240 --roi-radius 12 --rod-radius 5 --out ttf.npz
+    imquest ttf   DICOM_DIR --center 256,240 --rod-diameter 25.4 --out ttf.npz
     imquest dprime --ttf ttf.npz --nps nps.npz --model NPWE --diameter 5 --contrast 15
 
 ## MATLAB → Python map

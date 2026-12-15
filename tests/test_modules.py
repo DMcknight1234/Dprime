@@ -152,18 +152,22 @@ def test_nps_module(demo):
 def test_ttf_module(demo):
     m, img = get("ttf"), load_image(str(demo["ttf"]))
     p = m.default_params(img)
-    assert m.new_roi(img, p, 258, 249)[2] == pytest.approx(12.0 / 0.7)   # default 12 mm radius
-    assert m.new_roi(img, p, 5, 256) is not None and m.new_roi(img, p, 5, 256)[2] == 5   # shrunk to fit
-    assert m.new_roi(img, p, 2, 256) is None                             # too close to the edge
-    p = p.model_copy(update={"inner_ratio": 0.35})
-    res = m.run(img, (258.0, 249.0, 17.0), p)
+    assert p.rod_diameter == 25.4 and p.center_mode == "per slice"
+    assert m.new_roi(img, p, 258, 249)[2] == pytest.approx(25.4 / 0.7)   # ROI radius = rod diameter
+    assert m.new_roi(img, p, 30, 256)[2] == 30                           # shrunk to fit the image
+    assert m.new_roi(img, p, 15, 256) is None                            # would not surround the rod
+    res = m.run(img, m.new_roi(img, p, 258, 249), p)
     v = {x.label: x for x in res.values}
-    assert v["Contrast"].value == pytest.approx(demo["truth"]["rod_contrast_HU"], rel=0.05)
-    assert v["Background noise (SD per slice)"].value == pytest.approx(demo["truth"]["rod_noise_HU"], rel=0.15)
-    assert v["f50"].value == pytest.approx(demo["truth"]["f50_expected"], rel=0.15)   # 8 slices averaged
+    truth = demo["truth"]
+    assert v["Contrast"].value == pytest.approx(truth["rod_contrast_HU"], rel=0.03)
+    assert v["Background noise (SD per slice)"].value == pytest.approx(truth["rod_noise_HU"], rel=0.15)
+    assert v["f50"].value == pytest.approx(truth["f50_expected"], rel=0.05)    # 8 slices, CNR 20 each
+    assert v["Edge radius"].value == pytest.approx(truth["rod_diameter_mm"] / 2, abs=0.1)
     assert v["Slices used"].value == "8 (1–8 of 8)" and res.data.stats["n_slices"] == 8
-    assert res.warnings == []
-    assert res.rois[:2] == pytest.approx(demo["truth"]["rod_center_px"], abs=0.6)   # refined centre
+    assert v["Slices needed for CNR 15"].value == 1 and res.warnings == []
+    assert res.rois[:2] == pytest.approx(truth["rod_center_px"], abs=0.1)     # mean refined centre
+    assert [pl.name for pl in res.extra_plots] == ["ESF", "LSF"]
+    assert any(s.label == "TTF without ESF/LSF denoising" for s in res.plot.series)
     json.dumps(res.to_dict())
 
 
@@ -171,33 +175,44 @@ def test_ttf_averaging_reduces_scatter(tmp_path):
     from imquest.demo import write_demo_dicoms
     m = get("ttf")
     f50 = {1: [], 8: []}
-    for seed in range(5):
+    for seed in range(4):
         d = write_demo_dicoms(tmp_path / str(seed), size=256, seed=seed)
         img = load_image(str(d["ttf"]))
+        p = m.default_params(img)
         cx, cy = d["truth"]["rod_center_px"]
+        roi = m.new_roi(img, p, round(cx), round(cy))
         for n, rng in ((1, (3, 3)), (8, None)):
-            f50[n].append(m.run(img, (round(cx), round(cy), 13.0), m.default_params(img), rng).data.f50)
+            f50[n].append(m.run(img, roi, p, rng).data.f50)
     assert np.std(f50[8]) < np.std(f50[1])
-    assert np.mean(f50[8]) == pytest.approx(d["truth"]["f50_expected"], rel=0.1)
+    assert np.mean(f50[8]) == pytest.approx(d["truth"]["f50_expected"], rel=0.05)
 
 
-def test_ttf_module_warns_when_inner_circle_outside_rod(demo):
+def test_ttf_module_warnings(demo):
     m, img = get("ttf"), load_image(str(demo["ttf"]))
-    res = m.run(img, (258.0, 249.0, 20.0), m.default_params(img))        # inner circle 7 mm > 6 mm rod
-    assert any("inside the inner circle" in w for w in res.warnings)
+    p = m.default_params(img)
+    roi = m.new_roi(img, p, 258, 249)
+    wrong = m.run(img, roi, p.model_copy(update={"rod_diameter": 19.0}))      # wrong diameter
+    assert any("check the rod diameter" in w for w in wrong.warnings)
+    from imquest.image import LoadedImage
+    noisy = LoadedImage(volume=img.volume[:1] + np.random.default_rng(0).normal(0, 20, img.shape),
+                        psize=img.psize, path="", series_uid="", slice_thickness=2.5)
+    low = m.run(noisy, roi, p)                                                  # CNR ~ 5.7 on one slice
+    assert any("below 15" in w and "slices" in w for w in low.warnings)
 
 
 def test_ttf_module_validation(demo):
     m, img = get("ttf"), load_image(str(demo["ttf"]))
     p = m.default_params(img)
-    with pytest.raises(ValueError, match="draw the ROI"):
+    with pytest.raises(ValueError, match="double-click"):
         m.run(img, None, p)
     with pytest.raises(ValueError, match="inside the image"):
-        m.run(img, (5.0, 256.0, 20.0), p)
-    with pytest.raises(ValueError, match="at least 4"):
-        m.run(img, (256.0, 256.0, 2.0), p)
+        m.run(img, (30.0, 256.0, 36.0), p)
+    with pytest.raises(ValueError, match="ROI radius"):
+        m.run(img, (258.0, 249.0, 20.0), p)
     with pytest.raises(ValidationError):
-        m.Params(inner_ratio=1.2)
+        m.Params(rod_diameter=0)
+    with pytest.raises(ValidationError):
+        m.Params(center_mode="median")
     with pytest.raises(ValidationError):
         m.Params(pixel_size=0)
 

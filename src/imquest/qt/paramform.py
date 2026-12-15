@@ -1,12 +1,12 @@
 """Build an input form from a pydantic model (field type, bounds, unit and title come from the schema)."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QDoubleSpinBox, QFormLayout, QSpinBox, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox, QWidget
 
 
 def _bounds(info: FieldInfo) -> tuple[float | None, float | None, bool, bool]:
@@ -51,6 +51,13 @@ class ParamForm(QWidget):
         unit = extra.get("unit", "")
         lo, hi, lo_x, hi_x = _bounds(info)
         default = info.default
+        if get_origin(info.annotation) is Literal:
+            w = QComboBox()
+            w.addItems([str(v) for v in get_args(info.annotation)])
+            w.setCurrentText(str(default))
+            w.currentIndexChanged.connect(lambda _i, n=name: self.changed.emit(n))
+            w.setObjectName(f"param_{name}")
+            return w
         if info.annotation is bool:
             w = QCheckBox(info.title or name)
             w.setChecked(bool(default))
@@ -83,7 +90,12 @@ class ParamForm(QWidget):
     def values(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for name, w in self._widgets.items():
-            out[name] = w.isChecked() if isinstance(w, QCheckBox) else w.value()
+            if isinstance(w, QCheckBox):
+                out[name] = w.isChecked()
+            elif isinstance(w, QComboBox):
+                out[name] = w.currentText()
+            else:
+                out[name] = w.value()
         return out
 
     def model(self) -> BaseModel:
@@ -98,6 +110,8 @@ class ParamForm(QWidget):
             w.blockSignals(True)
             if isinstance(w, QCheckBox):
                 w.setChecked(bool(v))
+            elif isinstance(w, QComboBox):
+                w.setCurrentText(str(v))
             else:
                 w.setValue(v)
             w.blockSignals(False)
