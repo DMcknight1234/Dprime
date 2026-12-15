@@ -68,8 +68,10 @@ def measure_nps(images: np.ndarray, rois, psize, *, slice_thickness: float = np.
     f = (np.arange(counts.size) * df)[good]
     nps1d = sums[good] / counts[good]
 
-    stats = {"fpeak": float(f[np.argmax(nps1d)]), "fav": float(np.sum(f * nps1d) / np.sum(nps1d)),
-             "n_rois": count}
+    total = float(np.sum(nps1d))
+    stats = {"fpeak": float(f[np.argmax(nps1d)]),
+             "fav": float(np.sum(f * nps1d) / total) if total > 0 else float("nan"),
+             "n_rois": count, "n_slices": int(images.shape[0])}
     return NPS(f=f, nps=nps1d, noise=noise, psize=(px, py), slice_thickness=slice_thickness,
                fx=fx, fy=fy, nps_2d=nps2d, slices=slices, series_uid=series_uid,
                stats=stats, settings={"roi_size": (w, h), "detrend": "poly2"})

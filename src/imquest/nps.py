@@ -56,7 +56,10 @@ class NPS:
 
     @property
     def fav(self) -> float:
-        return self.stats.get("fav", float(np.sum(self.f * self.nps) / np.sum(self.nps)))
+        if "fav" in self.stats:
+            return self.stats["fav"]
+        total = float(np.sum(self.nps))
+        return float(np.sum(self.f * self.nps) / total) if total > 0 else float("nan")
 
     # -- resampling -------------------------------------------------------
     def resampled_2d(self, psize, n, mode: Mode = "auto") -> np.ndarray:

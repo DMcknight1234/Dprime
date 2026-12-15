@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
 
@@ -20,10 +20,12 @@ class ImageViewer(QWidget):
     doubleClicked = Signal(float, float)            # pixel coordinates of a left double-click on the image
     hovered = Signal(int, int, object)              # pixel column, row, HU value (or None when off the image)
     levelsChanged = Signal(float, float)            # window lower and upper bound from the histogram
+    sliceChanged = Signal(int)                      # 0-based index of the displayed slice
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.pixels: np.ndarray | None = None
+        self.pixels: np.ndarray | None = None       # the displayed slice
+        self.volume: np.ndarray | None = None
         self.glw = pg.GraphicsLayoutWidget()
         self.view = self.glw.addViewBox(row=0, col=0, lockAspect=True, invertY=True, enableMenu=False)
         self.img = pg.ImageItem()
@@ -33,10 +35,25 @@ class ImageViewer(QWidget):
         self.hist.gradient.hide()
         self.hist.setMaximumWidth(110)
         self.glw.addItem(self.hist, row=0, col=1)
-        lay = QHBoxLayout(self)
+        lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.glw)
-        self._placeholder = pg.TextItem("Open a DICOM image (File ▸ Open, or drag one here)", anchor=(0.5, 0.5))
+        lay.setSpacing(4)
+        lay.addWidget(self.glw, 1)
+        self.slice_bar = QWidget()
+        bar = QHBoxLayout(self.slice_bar)
+        bar.setContentsMargins(8, 0, 8, 4)
+        self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setObjectName("sliceSlider")
+        self.slider.setPageStep(1)
+        self.slider.valueChanged.connect(self._show_slice)
+        self.slice_label = QLabel("")
+        self.slice_label.setMinimumWidth(260)
+        bar.addWidget(QLabel("Slice"))
+        bar.addWidget(self.slider, 1)
+        bar.addWidget(self.slice_label)
+        self.slice_bar.hide()
+        lay.addWidget(self.slice_bar)
+        self._placeholder = pg.TextItem("Open DICOM images or a folder (File menu, or drag them here)", anchor=(0.5, 0.5))
         self.view.addItem(self._placeholder)
         self._placeholder.setPos(0.5, 0.5)
         self.view.setRange(QRectF(0, 0, 1, 1), padding=0)
@@ -47,15 +64,46 @@ class ImageViewer(QWidget):
 
     # -- content ----------------------------------------------------------
     def set_image(self, pixels: np.ndarray, window: tuple[float, float]) -> None:
-        self.pixels = np.asarray(pixels)
-        ny, nx = self.pixels.shape
+        self.set_volume(np.asarray(pixels)[None], window)
+
+    def set_volume(self, volume: np.ndarray, window: tuple[float, float], start: int | None = None) -> None:
+        """Show a ``(slices, rows, cols)`` stack, starting at ``start`` (default: the middle slice)."""
+        self.volume = np.asarray(volume)
+        n = self.volume.shape[0]
+        start = n // 2 if start is None else int(np.clip(start, 0, n - 1))
         self._placeholder.hide()
+        self.slider.blockSignals(True)
+        self.slider.setRange(0, n - 1)
+        self.slider.setValue(start)
+        self.slider.blockSignals(False)
+        self.slice_bar.setVisible(n > 1)
+        self.pixels = self.volume[start]
         self.img.setImage(self.pixels, autoLevels=False)
         self.set_window(*window)
         lo, hi = np.percentile(self.pixels, [0.05, 99.95])
         pad = 0.1 * max(hi - lo, 1.0)
         self.hist.setHistogramRange(lo - pad, hi + pad)
         self.fit()
+
+    @property
+    def current_slice(self) -> int:
+        return self.slider.value()
+
+    def set_slice(self, i: int) -> None:
+        self.slider.setValue(int(i))
+
+    def step(self, delta: int) -> None:
+        self.slider.setValue(self.slider.value() + delta)
+
+    def set_slice_text(self, text: str) -> None:
+        self.slice_label.setText(text)
+
+    def _show_slice(self, i: int) -> None:
+        if self.volume is None:
+            return
+        self.pixels = self.volume[i]
+        self.img.setImage(self.pixels, autoLevels=False)      # keeps the current window levels
+        self.sliceChanged.emit(i)
 
     def set_window(self, level: float, width: float) -> None:
         self.hist.setLevels(level - width / 2, level + width / 2)

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from ..image import LoadedImage
 from ..measure import measure_ttf
-from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, Value
+from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, Value, slice_values
 
 DEFAULT_ROI_RADIUS_MM = 12.0
 
@@ -38,7 +38,7 @@ class TTFModule(AnalysisModule):
         r = min(r, x, y, nx - 1 - x, ny - 1 - y)               # shrink to stay inside the image
         return None if r < 4 else (float(x), float(y), float(r))
 
-    def run(self, image, rois, params) -> ModuleResult:
+    def run(self, image, rois, params, slices=None) -> ModuleResult:
         if rois is None:
             raise ValueError("draw the ROI circle on the rod first")
         cx, cy, r = rois
@@ -47,11 +47,13 @@ class TTFModule(AnalysisModule):
             raise ValueError("ROI radius must be at least 4 pixels")
         if cx - r < 0 or cy - r < 0 or cx + r > nx - 1 or cy + r > ny - 1:
             raise ValueError("the ROI circle must lie entirely inside the image")
+        first, last = image.check_range(slices)
         roi_mm = r * params.pixel_size
         rod_mm = roi_mm * params.inner_ratio
-        ttf = measure_ttf(image.pixels, (cx, cy), roi_mm, rod_mm, params.pixel_size,
+        ttf = measure_ttf(image.stack((first, last)), (cx, cy), roi_mm, rod_mm, params.pixel_size,
                           oversample=params.oversample, refine_center=params.refine_center,
-                          slice_thickness=image.slice_thickness, series_uid=image.series_uid)
+                          slice_thickness=image.slice_thickness, series_uid=image.series_uid,
+                          slices=(first, last))
         ncx, ncy = ttf.stats["center"]
         nyq = 1 / (2 * params.pixel_size)
         edge = ttf.stats["edge_radius"]
@@ -70,13 +72,14 @@ class TTFModule(AnalysisModule):
             Value("Contrast", ttf.contrast, "HU", ".1f"),
             Value("f50", ttf.f50, "1/mm"),
             Value("f10", ttf.f10, "1/mm"),
-            Value("Background noise (SD)", ttf.noise, "HU", ".2f"),
+            Value("Background noise (SD per slice)", ttf.noise, "HU", ".2f"),
             Value("Centre (x, y)", f"{ncx:.2f}, {ncy:.2f}", "px"),
             Value("Edge radius", edge, "mm", ".2f"),
             Value("Outer ROI radius", roi_mm, "mm", ".2f"),
             Value("Inner circle radius", rod_mm, "mm", ".2f"),
             Value("Pixel size", params.pixel_size, "mm", ".4g"),
             Value("Nyquist frequency", nyq, "1/mm"),
+            *slice_values(image, first, last),
         ]
         series = [Series(ttf.f, ttf.ttf, "TTF")]
         markers = [Marker("h", 0.5, None, "dot"), Marker("h", 0.1, None, "dot"),

@@ -67,7 +67,8 @@ def test_measure_ttf_gaussian_psf():
     ttf = measure_ttf(imgs, center=(64, 64), roi_radius=12.0, rod_radius=4.0, psize=ps)
     assert ttf.ttf[0] == pytest.approx(1.0)
     assert ttf.contrast == pytest.approx(100.0, rel=0.03)
-    assert ttf.noise == pytest.approx(2.0 / np.sqrt(5), rel=0.2)       # 5 averaged slices
+    assert ttf.noise == pytest.approx(2.0, rel=0.1)                    # per-slice background SD
+    assert ttf.stats["n_slices"] == 5
     assert ttf.stats["center"][0] == pytest.approx(c[0], abs=0.3)
     f50 = np.sqrt(np.log(2) / (2 * np.pi**2)) / sigma
     f10 = np.sqrt(np.log(10) / (2 * np.pi**2)) / sigma

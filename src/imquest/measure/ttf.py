@@ -14,7 +14,8 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_radius: float
 
     Parameters
     ----------
-    images : ``(slices, rows, cols)`` HU array (or one 2-D image); slices are averaged
+    images : ``(slices, rows, cols)`` HU array (or one 2-D image); slices are averaged before the
+        ESF is formed, and ``noise`` is the mean per-slice background SD
     center : ``(cx, cy)`` approximate rod centre in pixels (x = column, y = row)
     roi_radius : outer ROI radius in mm; the rod edge must lie well inside it
     rod_radius : radius in mm of a circle lying fully inside the rod (plateau estimate)
@@ -25,9 +26,10 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_radius: float
     centre, differentiated to an LSF, and Fourier transformed. The LSF is restricted to
     a window symmetric about the edge so that noise far from the edge is excluded.
     """
-    img = np.asarray(images, dtype=float)
-    if img.ndim == 3:
-        img = img.mean(axis=0)
+    stack = np.asarray(images, dtype=float)
+    if stack.ndim == 2:
+        stack = stack[None]
+    img = stack.mean(axis=0)                             # averaging slices = pooling their ESF samples
     ny, nx = img.shape
     yy, xx = np.mgrid[0:ny, 0:nx]
     cx, cy = map(float, center)
@@ -51,7 +53,7 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_radius: float
     bg_mask = roi & (r >= 0.85 * roi_radius)
     bg, core = img[bg_mask].mean(), img[r <= rod_radius].mean()
     contrast = abs(core - bg)
-    noise = float(img[bg_mask].std(ddof=1))
+    noise = float(np.mean([sl[bg_mask].std(ddof=1) for sl in stack]))   # per-slice background noise
 
     dr = psize / oversample
     edges = np.arange(0.0, roi_radius + dr, dr)
@@ -84,6 +86,7 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_radius: float
     ttf /= ttf[0]
 
     stats = {"f10": _crossing(f, ttf, 0.1), "f50": _crossing(f, ttf, 0.5), "noise": noise,
+             "n_slices": int(stack.shape[0]),
              "center": (float(cx), float(cy)), "edge_radius": float(grid[edge_i])}
     return TTF(f=f, ttf=ttf, contrast=float(contrast), psize=float(psize),
                slice_thickness=slice_thickness, kind="XY", slices=slices,

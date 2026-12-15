@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from ..image import LoadedImage
 from ..measure import measure_nps
-from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, Value
+from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, Value, slice_values
 
 
 class NPSParams(BaseModel):
@@ -39,11 +39,13 @@ class NPSModule(AnalysisModule):
         y0 = int(np.clip(round(y - (s - 1) / 2), 0, ny - s))
         return (x0, y0, s, s)
 
-    def run(self, image, rois, params) -> ModuleResult:
+    def run(self, image, rois, params, slices=None) -> ModuleResult:
         if not rois:
             raise ValueError("place at least one ROI on the image")
-        nps = measure_nps(image.pixels, rois, (params.pixel_size_x, params.pixel_size_y),
-                          slice_thickness=image.slice_thickness, series_uid=image.series_uid)
+        first, last = image.check_range(slices)
+        nps = measure_nps(image.stack((first, last)), rois, (params.pixel_size_x, params.pixel_size_y),
+                          slice_thickness=image.slice_thickness, series_uid=image.series_uid,
+                          slices=(first, last))
         px, py = nps.psize
         w, h = nps.settings["roi_size"]
         nyq = 1 / (2 * max(px, py))
@@ -52,10 +54,12 @@ class NPSModule(AnalysisModule):
             Value("Peak frequency fpeak", nps.fpeak, "1/mm"),
             Value("Average frequency fav", nps.fav, "1/mm"),
             Value("NPS at peak", float(nps.nps.max()), "HU²·mm²", ".2f"),
-            Value("Number of ROIs", nps.stats["n_rois"]),
+            Value("Number of ROIs", len(rois)),
+            Value("ROI samples (ROIs × slices)", nps.stats["n_rois"]),
             Value("ROI size", f"{w}×{h}", "px"),
             Value("Pixel size", f"{px:.4g}×{py:.4g}", "mm"),
             Value("Nyquist frequency", nyq, "1/mm"),
+            *slice_values(image, first, last),
         ]
         plot = Plot(title=f"NPS — noise {nps.noise:.2f} HU", xlabel="Spatial frequency (mm⁻¹)",
                     ylabel="NPS (HU² mm²)", series=[Series(nps.f, nps.nps)],

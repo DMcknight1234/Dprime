@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import traceback
+from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
 from pydantic import ValidationError
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QPen
-from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QPushButton, QSplitter, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
+                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QProgressDialog, QPushButton,
+                               QScrollArea, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..image import LoadedImage, auto_window, load_single_image
+from ..image import LoadedImage, auto_window, load_image
+from ..io import MultipleSeriesError, SeriesInfo
 from ..modules import AnalysisModule, ModuleResult, Plot, ROIKind
 from .paramform import ParamForm
 from .theme import DARK, Theme
@@ -20,6 +22,38 @@ from .viewer import VIEW_OFFSET, ImageViewer
 
 DICOM_FILTER = "DICOM images (*.dcm *.DCM *.ima *.IMA);;All files (*)"
 _STYLES = {"dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine, "solid": Qt.PenStyle.SolidLine}
+
+
+class LoadCancelled(Exception):
+    pass
+
+
+class _LoadProgress:
+    """Progress dialog for loading; only appears for larger series. Cancelling raises LoadCancelled."""
+
+    def __init__(self, parent: QWidget):
+        self.parent = parent
+        self.dlg: QProgressDialog | None = None
+
+    def __call__(self, done: int, total: int, stage: str) -> None:
+        if self.dlg is None and total >= 20:
+            self.dlg = QProgressDialog(stage, "Cancel", 0, total, self.parent)
+            self.dlg.setWindowTitle("Loading")
+            self.dlg.setWindowModality(Qt.WindowModality.WindowModal)
+            self.dlg.setMinimumDuration(400)
+        if self.dlg is not None:
+            self.dlg.setLabelText(stage)
+            self.dlg.setMaximum(max(total, 1))
+            self.dlg.setValue(done)
+            QApplication.processEvents()
+            if self.dlg.wasCanceled():
+                raise LoadCancelled()
+
+    def close(self) -> None:
+        if self.dlg is not None:
+            self.dlg.close()
+            self.dlg.deleteLater()
+            self.dlg = None
 
 
 class ModulePanel(QWidget):
@@ -61,9 +95,17 @@ class ModulePanel(QWidget):
         w.setMinimumWidth(270)
         w.setMaximumWidth(340)
         lay = QVBoxLayout(w)
-        self.open_btn = QPushButton("Open image…")
-        self.open_btn.clicked.connect(self.choose_file)
-        lay.addWidget(self.open_btn)
+        open_row = QHBoxLayout()
+        self.open_btn = QPushButton("Open images…")
+        self.open_btn.setToolTip("Open one or more DICOM files. Choosing one file loads the rest of its series "
+                                 "from the same folder.")
+        self.open_btn.clicked.connect(self.choose_files)
+        self.open_dir_btn = QPushButton("Open folder…")
+        self.open_dir_btn.setToolTip("Open a folder (and its subfolders) of DICOM images")
+        self.open_dir_btn.clicked.connect(self.choose_folder)
+        open_row.addWidget(self.open_btn)
+        open_row.addWidget(self.open_dir_btn)
+        lay.addLayout(open_row)
         self.file_label = QLabel("No image loaded")
         self.file_label.setObjectName("muted")
         self.file_label.setWordWrap(True)
@@ -102,6 +144,38 @@ class ModulePanel(QWidget):
         pl.addWidget(self.form)
         lay.addWidget(box)
 
+        sbox = QGroupBox("Slices to measure")
+        sg = QGridLayout(sbox)
+        self.first_spin, self.last_spin = QSpinBox(), QSpinBox()
+        for sp in (self.first_spin, self.last_spin):
+            sp.setRange(1, 1)
+            sp.setKeyboardTracking(False)
+            sp.valueChanged.connect(self._range_edited)
+        self.first_spin.setObjectName("firstSlice")
+        self.last_spin.setObjectName("lastSlice")
+        sg.addWidget(QLabel("From"), 0, 0)
+        sg.addWidget(self.first_spin, 0, 1)
+        sg.addWidget(QLabel("to"), 0, 2)
+        sg.addWidget(self.last_spin, 0, 3)
+        buttons = (("All", self.select_all_slices, "Measure over every slice"),
+                   ("Current", self.select_current_slice, "Measure on the displayed slice only"),
+                   ("First = current", lambda: self.set_slice_range(self.viewer.current_slice, None),
+                    "Start the range at the displayed slice"),
+                   ("Last = current", lambda: self.set_slice_range(None, self.viewer.current_slice),
+                    "End the range at the displayed slice"))
+        for k, (text, slot, tip) in enumerate(buttons):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _c=False, f=slot: f())
+            sg.addWidget(b, 1 + k // 2, 2 * (k % 2), 1, 2)
+        self.range_label = QLabel("")
+        self.range_label.setObjectName("muted")
+        self.range_label.setWordWrap(True)
+        sg.addWidget(self.range_label, 3, 0, 1, 4)
+        self.slice_box = sbox
+        sbox.setEnabled(False)
+        lay.addWidget(sbox)
+
         rbox = QGroupBox("ROIs")
         rl = QVBoxLayout(rbox)
         self.roi_count = QLabel("")
@@ -117,13 +191,22 @@ class ModulePanel(QWidget):
         lay.addWidget(self.run_btn)
         lay.addStretch(1)
         self._update_roi_count()
-        return w
+        w.setMaximumWidth(16777215)
+        scroll = QScrollArea()                      # the controls scroll on short screens
+        scroll.setWidget(w)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(290)
+        scroll.setMaximumWidth(360)
+        return scroll
 
     def _build_viewer(self) -> QWidget:
         self.viewer = ImageViewer()
         self.viewer.doubleClicked.connect(self._double_clicked)
         self.viewer.levelsChanged.connect(self._levels_from_histogram)
         self.viewer.hovered.connect(self._hover)
+        self.viewer.sliceChanged.connect(lambda _i: self._update_slice_text())
         return self.viewer
 
     def _build_results(self) -> QWidget:
@@ -192,44 +275,142 @@ class ModulePanel(QWidget):
         return pg.mkPen(self.theme.roi, width=1.5, style=Qt.PenStyle.DashLine)
 
     # -------------------------------------------------------------- loading
-    def choose_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, f"Open image for {self.module.title}", self.start_dir,
-                                              DICOM_FILTER)
-        if path:
-            self.load_path(path)
+    def choose_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, f"Open images for {self.module.title}", self.start_dir,
+                                                DICOM_FILTER)
+        if paths:
+            self.load_paths(paths)
+
+    choose_file = choose_files                               # backwards-compatible name
+
+    def choose_folder(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, f"Open a folder of images for {self.module.title}",
+                                             self.start_dir)
+        if d:
+            self.load_paths([d])
+
+    def choose_series(self, series: list[SeriesInfo]) -> str | None:
+        """Ask which series to load (tests replace this method)."""
+        labels = [s.label() for s in series]
+        item, ok = QInputDialog.getItem(self, "Choose a series", "These images contain several series:",
+                                        labels, 0, False)
+        return series[labels.index(item)].uid if ok else None
 
     def load_path(self, path: str) -> bool:
+        return self.load_paths([path])
+
+    def load_paths(self, paths: list[str], series_uid: str | None = None) -> bool:
+        """Load a folder, one file (plus the rest of its series) or several files."""
+        paths = [str(p) for p in paths]
+        single = len(paths) == 1
+        source = paths[0] if single else paths
+        progress = _LoadProgress(self)
         try:
-            img = load_single_image(path)
-        except Exception as exc:                            # noqa: BLE001 - report any load failure
-            self._show_banner(f"Could not load {path}: {exc}", "error")
-            self.message.emit(f"Could not load {path}")
+            img = load_image(source, series_uid, whole_series=single, progress=progress)
+        except MultipleSeriesError as exc:
+            progress.close()
+            uid = self.choose_series(exc.series)
+            return False if uid is None else self.load_paths(paths, uid)
+        except LoadCancelled:
+            self.message.emit("Loading cancelled")
             return False
+        except Exception as exc:                            # noqa: BLE001 - report any load failure
+            self._show_banner(f"Could not load {paths[0] if single else f'{len(paths)} files'}: {exc}", "error")
+            self.message.emit("Could not load the images")
+            return False
+        finally:
+            progress.close()
+        self.set_image(img, paths[0])
+        return True
+
+    def set_image(self, img: LoadedImage, origin: str = "") -> None:
         self.clear_rois()
         self._clear_result()
         self.image = img
         self.form.set_values(**self.module.default_params(img).model_dump())
         ny, nx = img.shape
-        name = path.replace("\\", "/").split("/")[-1]
-        self.file_label.setText(f"{name}\n{nx}×{ny} px · pixel {img.psize[0]:.3f}×{img.psize[1]:.3f} mm"
-                                + (f"\n{img.description}" if img.description else ""))
-        lvl, wid = auto_window(img.pixels, img.window)
-        self.viewer.set_image(img.pixels, (lvl, wid))
+        name = Path(origin).name if origin else Path(img.path).name
+        n = img.n_slices
+        lines = [name or img.path, f"{n} slice{'s' if n != 1 else ''} · {nx}×{ny} px · "
+                                   f"pixel {img.psize[0]:.3f}×{img.psize[1]:.3f} mm"]
+        if np.isfinite(img.slice_thickness):
+            spacing = f", spacing {img.slice_spacing:.2f} mm" if n > 1 and np.isfinite(img.slice_spacing) else ""
+            lines.append(f"thickness {img.slice_thickness:.2f} mm{spacing}")
+        if img.description:
+            lines.append(img.description)
+        self.file_label.setText("\n".join(lines))
+        for sp in (self.first_spin, self.last_spin):
+            sp.blockSignals(True)
+            sp.setRange(1, n)
+            sp.blockSignals(False)
+        self.slice_box.setEnabled(n > 1)
+        start = n // 2
+        lvl, wid = auto_window(img.slice(start), img.window)
+        self.viewer.set_volume(img.volume, (lvl, wid), start)     # before the range: labels read the slider
+        self.set_slice_range(0, n - 1)
         self._set_window_boxes(lvl, wid)
         self._hide_banner()
-        self.message.emit(f"{self.module.title}: loaded {path}")
-        self.fileLoaded.emit(path)
-        return True
+        self.message.emit(f"{self.module.title}: loaded {n} slice{'s' if n != 1 else ''} from {name}")
+        if origin:
+            self.fileLoaded.emit(origin)
+
+    # --------------------------------------------------------------- slices
+    def slice_range(self) -> tuple[int, int]:
+        """Inclusive, 0-based (first, last) slice range to measure."""
+        return self.first_spin.value() - 1, self.last_spin.value() - 1
+
+    def set_slice_range(self, first: int | None, last: int | None) -> None:
+        cur_first, cur_last = self.slice_range()
+        first = cur_first if first is None else first
+        last = cur_last if last is None else last
+        if first > last:                                     # keep the range valid
+            first, last = (first, first) if first != cur_first else (last, last)
+        for sp, v in ((self.first_spin, first), (self.last_spin, last)):
+            sp.blockSignals(True)
+            sp.setValue(v + 1)
+            sp.blockSignals(False)
+        self._update_slice_text()
+
+    def select_all_slices(self) -> None:
+        if self.image is not None:
+            self.set_slice_range(0, self.image.n_slices - 1)
+
+    def select_current_slice(self) -> None:
+        i = self.viewer.current_slice
+        self.set_slice_range(i, i)
+
+    def _range_edited(self) -> None:
+        first, last = self.slice_range()
+        if self.sender() is self.first_spin and first > last:
+            self.set_slice_range(first, first)
+        elif self.sender() is self.last_spin and last < first:
+            self.set_slice_range(last, last)
+        else:
+            self._update_slice_text()
+
+    def _update_slice_text(self) -> None:
+        img = self.image
+        if img is None:
+            return
+        first, last = self.slice_range()
+        n = last - first + 1
+        text = f"{n} of {img.n_slices} slice{'s' if img.n_slices != 1 else ''} selected"
+        if img.n_slices > 1:
+            text += f" · z {img.positions[first]:.2f} to {img.positions[last]:.2f} mm"
+        self.range_label.setText(text)
+        i = self.viewer.current_slice
+        inside = first <= i <= last
+        self.viewer.set_slice_text(f"{i + 1} / {img.n_slices} · z = {img.positions[i]:.2f} mm"
+                                   + ("" if inside else " · not measured"))
 
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls():
             e.acceptProposedAction()
 
     def dropEvent(self, e) -> None:
-        for url in e.mimeData().urls():
-            if url.isLocalFile():
-                self.load_path(url.toLocalFile())
-                break
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        if paths:
+            self.load_paths(paths)
 
     # -------------------------------------------------------- display window
     def _set_window_boxes(self, level: float, width: float) -> None:
@@ -246,7 +427,7 @@ class ModulePanel(QWidget):
 
     def auto_window(self) -> None:
         if self.image is not None:
-            lvl, wid = auto_window(self.image.pixels, self.image.window)
+            lvl, wid = auto_window(self.viewer.pixels, self.image.window)
             self.viewer.set_window(lvl, wid)
             self._set_window_boxes(lvl, wid)
 
@@ -412,7 +593,7 @@ class ModulePanel(QWidget):
             self._show_banner(_validation_text(exc), "error")
             return None
         try:
-            result = self.module.run(self.image, self.rois(), params)
+            result = self.module.run(self.image, self.rois(), params, self.slice_range())
         except ValueError as exc:                            # user-correctable
             self._show_banner(str(exc), "error")
             self.message.emit(f"Cannot measure {self.module.title}: {exc}")

@@ -35,5 +35,8 @@ match the MATLAB numbers exactly:
 `measure_ttf` differentiates a raw radially binned ESF. On the noisy demo slice (CNR about 20) the same
 image gave f50 = 0.26 mm⁻¹ with a 9 mm ROI radius and 0.39 mm⁻¹ with a 12 mm radius (true 0.31). Over eight
 noise realisations the scatter is about ±10 % and the mean shifts with ROI size. Noise-free data is
-accurate to about 2 %. Averaging slices, an ESF fit (as in the published circular-edge method) and a
-comparison with MATLAB output are the next steps for the TTF.
+accurate to about 2 %. Averaging slices (now supported) roughly halves the scatter: over ten realisations of the 8-slice demo,
+f50 = 0.301 ± 0.022 mm⁻¹ from all slices versus 0.288 ± 0.038 mm⁻¹ from one (true 0.312). Slices are averaged
+about a single refined centre, so a rod that is tilted relative to the scan axis will blur the averaged
+edge; keep the range short for such phantoms. An ESF fit (as in the published circular-edge method) and a
+comparison with MATLAB output are the remaining steps for the TTF.

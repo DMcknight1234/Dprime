@@ -116,11 +116,28 @@ class AnalysisModule(ABC):
         """ROI geometry for a user action at pixel coordinates (x, y), or ``None`` if it cannot be placed."""
 
     @abstractmethod
-    def run(self, image: LoadedImage, rois, params: BaseModel) -> ModuleResult:
-        """Run the analysis. Raise ``ValueError`` with a user-readable message for invalid input."""
+    def run(self, image: LoadedImage, rois, params: BaseModel,
+            slices: tuple[int, int] | None = None) -> ModuleResult:
+        """Run the analysis on the inclusive, 0-based slice range ``slices`` (``None`` = all slices).
+
+        The same 2-D ROIs apply to every slice. Raise ``ValueError`` with a user-readable message for
+        invalid input.
+        """
 
     def export(self, result: ModuleResult, path: str | Path) -> None:
         """Write a result to ``.csv`` or ``.npz`` (default: delegate to the native result object)."""
         if result.data is None:
             raise ValueError("this result has nothing to export")
         (result.data.save if str(path).lower().endswith(".npz") else result.data.to_csv)(path)
+
+
+def slice_values(image: LoadedImage, first: int, last: int) -> list[Value]:
+    """Standard table rows describing which slices a measurement used."""
+    n = last - first + 1
+    out = [Value("Slices used", f"{n} ({first + 1}–{last + 1} of {image.n_slices})")]
+    if image.n_slices > 1 and np.all(np.isfinite(image.positions)):
+        z0, z1 = image.positions[first], image.positions[last]
+        out.append(Value("z range", f"{z0:.2f} to {z1:.2f}", "mm"))
+    if np.isfinite(image.slice_thickness):
+        out.append(Value("Slice thickness", image.slice_thickness, "mm", ".2f"))
+    return out

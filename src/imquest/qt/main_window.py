@@ -37,7 +37,7 @@ class MainWindow(QMainWindow):
         self.cursor_label = QLabel("")
         self.cursor_label.setMinimumWidth(220)
         self.statusBar().addPermanentWidget(self.cursor_label)
-        self.statusBar().showMessage("Open a DICOM image on each tab to begin.")
+        self.statusBar().showMessage("Open a DICOM image or series on each tab to begin.")
         self._build_menus()
         geom = self.settings.value("geometry")
         if geom is not None:
@@ -47,7 +47,8 @@ class MainWindow(QMainWindow):
     def _build_menus(self) -> None:
         mb = self.menuBar()
         file = mb.addMenu("&File")
-        self._act(file, "&Open image…", QKeySequence.StandardKey.Open, lambda: self.current_panel().choose_file())
+        self._act(file, "&Open images…", QKeySequence.StandardKey.Open, lambda: self.current_panel().choose_files())
+        self._act(file, "Open &folder…", "Ctrl+Shift+O", lambda: self.current_panel().choose_folder())
         self._act(file, "&Export results…", "Ctrl+E", lambda: self.current_panel().export())
         file.addSeparator()
         self._act(file, "&Quit", QKeySequence.StandardKey.Quit, self.close)
@@ -58,6 +59,8 @@ class MainWindow(QMainWindow):
 
         view = mb.addMenu("&View")
         self._act(view, "&Fit image to window", "Ctrl+0", lambda: self.current_panel().viewer.fit())
+        self._act(view, "&Previous slice", "PgUp", lambda: self.current_panel().viewer.step(-1))
+        self._act(view, "&Next slice", "PgDown", lambda: self.current_panel().viewer.step(1))
         view.addSeparator()
         group = QActionGroup(self)
         for name in ("dark", "light"):

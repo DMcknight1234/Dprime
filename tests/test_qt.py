@@ -62,6 +62,8 @@ def test_main_window_has_a_tab_per_module(window):
 def test_nps_workflow(window, demo):
     p = window.panels[0]
     assert p.load_path(str(demo["nps"]))
+    assert p.image.n_slices == 8 and p.slice_range() == (0, 7) and p.slice_box.isEnabled()
+    assert p.viewer.current_slice == 4 and not p.viewer.slice_bar.isHidden()
     for x, y in [(120, 120), (380, 120), (120, 380), (380, 380)]:
         p._double_clicked(x, y)
     assert p.rois()[0] == (88, 88, 64, 64) and len(p.rois()) == 4
@@ -75,7 +77,9 @@ def test_nps_workflow(window, demo):
     assert len(p.rois()) == 3
     res = p.run()
     assert res is not None and p.banner.isHidden()
-    assert p.table.rowCount() == 8 and p.table.item(0, 0).text() == "Noise (pixel SD)"
+    assert p.table.rowCount() == len(res.values) and p.table.item(0, 0).text() == "Noise (pixel SD)"
+    rows = {p.table.item(i, 0).text(): p.table.item(i, 1).text() for i in range(p.table.rowCount())}
+    assert rows["ROI samples (ROIs × slices)"] == "24" and rows["Slices used"] == "8 (1–8 of 8)"
     assert float(p.table.item(0, 1).text()) == pytest.approx(15.0, rel=0.1)
     assert p.plot_item.titleLabel.text.startswith("NPS")
     p.clear_rois()
@@ -90,8 +94,8 @@ def test_ttf_workflow_and_roi_resync(window, demo):
     cx, cy, r = p.circle_geometry()
     assert (cx, cy) == pytest.approx((258, 249)) and r == pytest.approx(12 / 0.7)
     p.set_circle(258, 249, 13)
-    p.run()
-    assert p.table.rowCount() == 10
+    res = p.run()
+    assert p.table.rowCount() == len(res.values) and res.data.stats["n_slices"] == 8
     cx, cy, r = p.circle_geometry()
     assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px"], abs=0.6) and r == pytest.approx(13)
     # the inner circle follows the ratio parameter
@@ -207,9 +211,65 @@ def test_real_mouse_events_double_click_and_handle_drag(window, demo):
     start, end = at(*corner), at(corner[0] + 16, corner[1] + 16)
     QTest.mousePress(vpw, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
     for i in range(1, 9):
+        QTest.qWait(20)                       # pyqtgraph drops mouse moves < 10 ms apart (mouseRateLimit)
         QTest.mouseMove(vpw, start + (end - start) * i / 8)
         QApplication.processEvents()
     QTest.mouseRelease(vpw, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
     sizes = {r[2:] for r in p.rois()}
     assert len(sizes) == 1 and sizes != {(64, 64)}
     assert p.form.values()["roi_size"] == next(iter(sizes))[0]
+
+
+def test_slice_navigation_and_range(window, demo):
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    v = p.viewer
+    v.set_slice(0)
+    assert np.array_equal(v.pixels, p.image.slice(0)) and v.slice_label.text().startswith("1 / 8")
+    v.step(2)
+    assert v.current_slice == 2
+    p.select_current_slice()
+    assert p.slice_range() == (2, 2) and "1 of 8 slices" in p.range_label.text()
+    v.set_slice(5)
+    assert "not measured" in v.slice_label.text()               # displayed slice outside the range
+    p.set_slice_range(None, 5)                                  # "Last = current"
+    assert p.slice_range() == (2, 5)
+    p.first_spin.setValue(7)                                    # first after last -> last follows
+    assert p.slice_range() == (6, 6)
+    p.last_spin.setValue(2)                                     # last before first -> first follows
+    assert p.slice_range() == (1, 1)
+    p.select_all_slices()
+    assert p.slice_range() == (0, 7)
+    p._double_clicked(200, 200)
+    p.set_slice_range(3, 4)
+    res = p.run()
+    assert res.data.slices == (3, 4) and res.data.stats["n_rois"] == 2
+    # ROIs and window survive slice changes
+    v.set_window(10, 100)
+    v.set_slice(7)
+    assert len(p.rois()) == 1 and v.window() == pytest.approx((10, 100))
+    from PySide6.QtGui import QAction
+    window.tabs.setCurrentWidget(p)
+    prev = next(a for a in window.findChildren(QAction) if a.text() == "&Previous slice")
+    prev.trigger()                                              # View ▸ Previous slice (PgUp)
+    assert v.current_slice == 6
+
+
+def test_single_file_loads_series_and_multi_series_choice(window, demo, tmp_path):
+    from imquest.demo import write_dicom_slice
+    p = window.panels[0]
+    one = sorted(demo["nps"].iterdir())[2]
+    assert p.load_paths([str(one)]) and p.image.n_slices == 8       # whole series from one file
+    assert p.load_paths([str(f) for f in sorted(demo["nps"].iterdir())[:3]]) and p.image.n_slices == 3
+    for i in range(2):
+        write_dicom_slice(tmp_path / f"a{i}.dcm", np.zeros((32, 32)), 1.0, series_uid="1.2.3.1", z=float(i),
+                          description="A")
+    write_dicom_slice(tmp_path / "b.dcm", np.zeros((32, 32)), 1.0, series_uid="1.2.3.2", description="B")
+    seen = []
+    p.choose_series = lambda series: (seen.append([s.description for s in series]), None)[1]   # user cancels
+    assert not p.load_paths([str(tmp_path)]) and seen == [["A", "B"]] and p.image.n_slices == 3
+    p.choose_series = lambda series: series[0].uid
+    assert p.load_paths([str(tmp_path)]) and p.image.n_slices == 2 and not p.slice_box.isHidden()
+    write_dicom_slice(tmp_path / "solo.dcm", np.zeros((32, 32)), 1.0, series_uid="9.9")
+    assert p.load_paths([str(tmp_path / "solo.dcm")]) and p.image.n_slices == 1
+    assert not p.slice_box.isEnabled() and p.viewer.slice_bar.isHidden()

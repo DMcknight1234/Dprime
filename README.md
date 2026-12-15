@@ -21,7 +21,14 @@ The GUI uses **PySide6 (LGPL)** and **pyqtgraph**. (PyQt6 is GPLv3 and is not GP
 
 One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs | results**.
 
-* **Open** an image (button, *File ▸ Open*, or drag a DICOM file onto the window).
+* **Open** images: *Open images…* (one file loads the rest of its series from the same folder; several
+  files load just those), *Open folder…*, or drag files/folders onto the window. If a folder holds several
+  series you are asked which one to load. Large series show a cancellable progress dialog.
+* **Slices**: the slider under the image (or `PgUp`/`PgDown`) scrolls through the series. *Slices to
+  measure* sets the range (*All*, *Current*, *First = current*, *Last = current*, or type the numbers);
+  the ROIs apply to every slice in the range, and the slider label says when the displayed slice is
+  outside it. NPS ensemble-averages every ROI on every slice; TTF averages the slices before forming the
+  edge spread function and reports the per-slice background noise.
 * **Display window**: level/width boxes, or drag the lines on the histogram next to the image; *Auto* returns
   to the DICOM header window. Mouse wheel zooms, drag pans, *Fit view* resets. The status bar shows
   x, y and HU under the cursor.
@@ -37,8 +44,10 @@ Try it without data:
 
     python -c "from imquest.demo import write_demo_dicoms; write_demo_dicoms('demo')"
 
-creates `demo/nps_demo.dcm` (uniform, sigma = 15 HU) and `demo/ttf_demo.dcm` (6 mm rod, 120 HU, PSF
-sigma = 0.6 mm, so the true f50 is about 0.31 mm⁻¹). On the TTF tab, double-click near pixel (258, 249).
+creates two 8-slice series: `demo/nps/` (uniform, sigma = 15 HU) and `demo/ttf/` (6 mm rod, 120 HU,
+noise 6 HU, PSF sigma = 0.6 mm, so the true f50 is about 0.31 mm⁻¹). Open either folder; on the TTF tab,
+double-click near pixel (258, 249). Over ten noise realisations of this demo, f50 from all 8 slices is
+0.301 ± 0.022 mm⁻¹ and from one slice 0.288 ± 0.038 mm⁻¹.
 
 ## Architecture
 
@@ -102,7 +111,7 @@ print(det.dprime, det.auc)
 | `imquest_NPS`, `imquest_NPS_3D` | `imquest.NPS`, `imquest.NPS3D`            |
 | `imquest_Dprime`                | `imquest.Detectability`                   |
 | `get2DNPS` / `get2DTTF`         | `imquest.measure_nps` / `measure_ttf`     |
-| `loadCTdata`                    | `imquest.load_ct_series`, `load_single_image` |
+| `loadCTdata`                    | `imquest.load_ct_series`, `load_image`    |
 | `writeToCSVFile`                | `.to_csv()`; `.save()/.load()` for `.npz` |
 | `imquest.m` GUI                 | `imquest.qt` (single image per module for now) |
 
@@ -114,5 +123,5 @@ unavailable (the NPS/TTF measurement kernels and the eye filter), and the delibe
 
 ## Not yet ported
 
-Multi-slice averaging in the GUI, a d' module/tab, the ACR/Mercury phantom auto-analysis scripts,
+A d' module/tab, enhanced (multi-frame) DICOM, per-slice rod-centre tracking for tilted rods, the ACR/Mercury phantom auto-analysis scripts,
 z-axis TTF and 3-D NPS *measurement*, and report generation.
