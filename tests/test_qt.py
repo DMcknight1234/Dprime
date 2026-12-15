@@ -1,0 +1,215 @@
+import numpy as np
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pyqtgraph")
+
+from PySide6.QtCore import QSettings, QStandardPaths  # noqa: E402
+from PySide6.QtWidgets import QApplication, QCheckBox, QDoubleSpinBox, QSpinBox  # noqa: E402
+
+from imquest.demo import write_demo_dicoms  # noqa: E402
+from imquest.modules import NPSParams, TTFParams  # noqa: E402
+from imquest.qt.main_window import MainWindow  # noqa: E402
+from imquest.qt.paramform import ParamForm  # noqa: E402
+from imquest.qt.theme import apply_theme  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    QStandardPaths.setTestModeEnabled(True)
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory):
+    return write_demo_dicoms(tmp_path_factory.mktemp("qtdemo"))
+
+
+@pytest.fixture
+def window(qapp, tmp_path):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    w = MainWindow(settings=settings)
+    apply_theme(qapp, w.theme)
+    w.resize(1440, 840)
+    w.show()
+    yield w
+    w.close()
+
+
+def test_paramform_is_built_from_the_schema(qapp):
+    f = ParamForm(NPSParams)
+    size = f.widget("roi_size")
+    assert isinstance(size, QSpinBox) and (size.minimum(), size.maximum(), size.value()) == (8, 1024, 64)
+    assert size.suffix() == " px"
+    px = f.widget("pixel_size_x")
+    assert isinstance(px, QDoubleSpinBox) and px.minimum() > 0 and px.suffix() == " mm"
+    assert isinstance(ParamForm(TTFParams).widget("refine_center"), QCheckBox)
+    seen = []
+    f.changed.connect(seen.append)
+    size.setValue(96)
+    assert seen == ["roi_size"] and f.model().roi_size == 96
+    f.set_values(roi_size=32, pixel_size_x=0.5)                 # programmatic updates do not emit
+    assert seen == ["roi_size"] and f.values()["pixel_size_x"] == pytest.approx(0.5)
+    ttf = ParamForm(TTFParams)
+    r = ttf.widget("inner_ratio")
+    assert 0 < r.minimum() and r.maximum() < 1                  # exclusive bounds (gt/lt) respected
+
+
+def test_main_window_has_a_tab_per_module(window):
+    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["NPS", "TTF"]
+
+
+def test_nps_workflow(window, demo):
+    p = window.panels[0]
+    assert p.load_path(str(demo["nps"]))
+    for x, y in [(120, 120), (380, 120), (120, 380), (380, 380)]:
+        p._double_clicked(x, y)
+    assert p.rois()[0] == (88, 88, 64, 64) and len(p.rois()) == 4
+    assert "4 ROIs" in p.roi_count.text()
+    # parameter -> ROIs resize together, staying centred
+    p.form.widget("roi_size").setValue(80)
+    assert {r[2:] for r in p.rois()} == {(80, 80)} and p.rois()[0][:2] == (80, 80)
+    p.form.widget("roi_size").setValue(64)
+    # removing an ROI renumbers
+    p._remove_rect(p._rects[0])
+    assert len(p.rois()) == 3
+    res = p.run()
+    assert res is not None and p.banner.isHidden()
+    assert p.table.rowCount() == 8 and p.table.item(0, 0).text() == "Noise (pixel SD)"
+    assert float(p.table.item(0, 1).text()) == pytest.approx(15.0, rel=0.1)
+    assert p.plot_item.titleLabel.text.startswith("NPS")
+    p.clear_rois()
+    p.run()                                                       # error path -> banner, no exception
+    assert not p.banner.isHidden() and "at least one ROI" in p.banner.text()
+
+
+def test_ttf_workflow_and_roi_resync(window, demo):
+    p = window.panels[1]
+    assert p.load_path(str(demo["ttf"]))
+    p._double_clicked(258, 249)
+    cx, cy, r = p.circle_geometry()
+    assert (cx, cy) == pytest.approx((258, 249)) and r == pytest.approx(12 / 0.7)
+    p.set_circle(258, 249, 13)
+    p.run()
+    assert p.table.rowCount() == 10
+    cx, cy, r = p.circle_geometry()
+    assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px"], abs=0.6) and r == pytest.approx(13)
+    # the inner circle follows the ratio parameter
+    p.form.widget("inner_ratio").setValue(0.3)
+    rect = p._inner.rect()
+    assert rect.width() / 2 == pytest.approx(13 * 0.3)
+    # a poorly placed ROI produces a warning banner (inner circle outside the rod)
+    p.form.widget("inner_ratio").setValue(0.5)
+    p.set_circle(258, 249, 20)
+    p.run()
+    assert not p.banner.isHidden() and "inner circle" in p.banner.text()
+
+
+def test_reload_clears_state_without_errors(window, demo):
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    p._double_clicked(200, 200)
+    p.run()
+    assert p.result is not None
+    assert p.load_path(str(demo["nps"]))                          # regression: overlay removal on reload
+    assert p.rois() == [] and p.result is None and p.table.rowCount() == 0
+    assert not p.load_path("/no/such/file.dcm") and not p.banner.isHidden()
+
+
+def test_window_level_sync(window, demo):
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    assert (p.level.value(), p.width.value()) == (0, 120)         # DICOM header window
+    p.level.setValue(10)
+    p.width.setValue(200)
+    lvl, wid = p.viewer.window()
+    assert lvl == pytest.approx(10) and wid == pytest.approx(200)
+    p.viewer.set_window(5, 50)                                    # histogram drag -> spin boxes
+    assert (p.level.value(), p.width.value()) == (5, 50)
+    p.auto_window()
+    assert (p.level.value(), p.width.value()) == (0, 120)
+
+
+def test_theme_switch_and_hover_and_export(window, demo, tmp_path):
+    p = window.panels[1]
+    p.load_path(str(demo["ttf"]))
+    p.set_circle(258, 249, 13)
+    p.run()
+    window.set_theme("light")
+    assert window.settings.value("theme") == "light" and p.theme.name == "light"
+    window.set_theme("dark")
+    p.viewer.hovered.emit(10, 20, 3.5)
+    assert window.cursor_label.text() == "x = 10   y = 20   3.5 HU"
+    assert p.export_to(str(tmp_path / "ttf.csv")) and (tmp_path / "ttf.csv").exists()
+    assert p.export_to(str(tmp_path / "ttf.npz"))
+    p.copy_values()
+    assert "Contrast" in QApplication.clipboard().text()
+
+
+def test_viewer_double_click_reaches_roi_placement(window, demo):
+    """Drive the real scene signal path: scene click -> viewer -> module.new_roi -> ROI item."""
+    from PySide6.QtCore import QPointF, Qt
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    for _ in range(3):
+        QApplication.processEvents()
+    v = p.viewer
+    pt = v.view.mapViewToScene(QPointF(256.7, 256.7))             # pixel coordinates (256.2, 256.2)
+
+    class Click:
+        def __init__(self, double): self._d = double
+        def double(self): return self._d
+        def button(self): return Qt.MouseButton.LeftButton
+        def scenePos(self): return pt
+
+    v.glw.scene().sigMouseClicked.emit(Click(False))               # single click: nothing
+    assert p.rois() == []
+    v.glw.scene().sigMouseClicked.emit(Click(True))
+    assert p.rois() == [(225, 225, 64, 64)]                        # 64-px ROI centred on the click
+    v.glw.scene().sigMouseClicked.emit(Click(True))                # double-click ON the ROI is not "add"
+    assert len(p.rois()) == 1
+
+
+def test_real_mouse_events_double_click_and_handle_drag(window, demo):
+    """Genuine Qt mouse events (as a user produces them), not signal shortcuts."""
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtTest import QTest
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    for _ in range(3):
+        QApplication.processEvents()
+    vpw = p.viewer.glw.viewport()
+
+    def at(vx, vy):
+        return p.viewer.glw.mapFromScene(p.viewer.view.mapViewToScene(QPointF(vx, vy)))
+
+    def dclick(pt):                                    # QTest.mouseDClick omits the DblClick event type
+        for t, bs in ((QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton),
+                      (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton),
+                      (QEvent.Type.MouseButtonDblClick, Qt.MouseButton.LeftButton),
+                      (QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton)):
+            QApplication.sendEvent(vpw, QMouseEvent(t, QPointF(pt), QPointF(vpw.mapToGlobal(pt)),
+                                                    Qt.MouseButton.LeftButton, bs, Qt.KeyboardModifier.NoModifier))
+
+    pt = at(200.7, 200.7)
+    QTest.mouseMove(vpw, pt)
+    QApplication.processEvents()
+    QTest.mouseMove(vpw, pt + QPoint(1, 1))
+    QApplication.processEvents()
+    dclick(pt)
+    QApplication.processEvents()
+    assert len(p.rois()) == 1                           # one ROI even though two click events arrive
+    p._double_clicked(380, 380)
+    # drag the first ROI's resize handle: every ROI follows and the parameter updates
+    r0 = p._rects[0]
+    corner = (r0.pos().x() + r0.size().x(), r0.pos().y() + r0.size().y())
+    start, end = at(*corner), at(corner[0] + 16, corner[1] + 16)
+    QTest.mousePress(vpw, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start)
+    for i in range(1, 9):
+        QTest.mouseMove(vpw, start + (end - start) * i / 8)
+        QApplication.processEvents()
+    QTest.mouseRelease(vpw, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
+    sizes = {r[2:] for r in p.rois()}
+    assert len(sizes) == 1 and sizes != {(64, 64)}
+    assert p.form.values()["roi_size"] == next(iter(sizes))[0]

@@ -1,0 +1,76 @@
+"""Synthetic DICOM images for trying the tools without patient/phantom data."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pydicom
+from pydicom.dataset import FileDataset, FileMetaDataset
+from pydicom.uid import ExplicitVRLittleEndian, generate_uid
+from scipy.ndimage import gaussian_filter
+
+from .nps import NPS
+
+
+def write_dicom_slice(path: str | Path, hu: np.ndarray, psize: float, *, series_uid: str | None = None,
+                      description: str = "synthetic", z: float = 0.0, thickness: float = 1.0,
+                      window: tuple[float, float] | None = None) -> None:
+    """Write a 2-D HU array as a single-frame CT DICOM file (int16, intercept -1024)."""
+    hu = np.asarray(hu)
+    meta = FileMetaDataset()
+    meta.MediaStorageSOPClassUID = pydicom.uid.CTImageStorage
+    meta.MediaStorageSOPInstanceUID = generate_uid()
+    meta.TransferSyntaxUID = ExplicitVRLittleEndian
+    ds = FileDataset(None, {}, file_meta=meta, preamble=b"\0" * 128)
+    ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID
+    ds.StudyInstanceUID, ds.SeriesInstanceUID = generate_uid(), series_uid or generate_uid()
+    ds.Modality, ds.SeriesDescription = "CT", description
+    ds.Rows, ds.Columns = hu.shape
+    ds.PixelSpacing = [psize, psize]
+    ds.SliceThickness = thickness
+    ds.ImagePositionPatient = [0, 0, z]
+    ds.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+    ds.InstanceNumber = 1
+    ds.BitsAllocated, ds.BitsStored, ds.HighBit = 16, 16, 15
+    ds.PixelRepresentation, ds.SamplesPerPixel = 1, 1
+    ds.PhotometricInterpretation = "MONOCHROME2"
+    ds.RescaleSlope, ds.RescaleIntercept = 1, -1024
+    if window:
+        ds.WindowCenter, ds.WindowWidth = window
+    raw = np.clip(np.rint(hu + 1024), -32768, 32767).astype(np.int16)
+    ds.PixelData = raw.tobytes()
+    ds.save_as(path, enforce_file_format=True)
+
+
+def write_demo_dicoms(folder: str | Path, size: int = 512, psize: float = 0.7, seed: int = 0) -> dict:
+    """Write ``nps_demo.dcm`` (uniform, correlated noise) and ``ttf_demo.dcm`` (a rod).
+
+    Returns the file paths and the ground truth used to generate them.
+    """
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    f = np.linspace(0, 1 / psize, 400)
+    shape = f * np.exp(-(f / 0.35) ** 2)
+
+    nps_noise = 15.0
+    nps_img = NPS.from_radial(f, shape, noise=nps_noise).correlated_noise(psize, (size, size), "radial", rng)
+    write_dicom_slice(folder / "nps_demo.dcm", nps_img, psize, description="demo NPS (uniform)", window=(0, 120))
+
+    # rod: radius 6 mm, 120 HU, Gaussian PSF sigma 0.6 mm, at an off-grid centre
+    sigma, radius, contrast = 0.6, 6.0, 120.0
+    cx, cy = size / 2 + 4.3, size / 2 - 5.2                      # pixel coordinates
+    half, k = 64, 8                                              # local window (px) and supersampling
+    x0, y0 = int(cx) - half, int(cy) - half
+    hp = psize / k
+    yy, xx = np.mgrid[0:2 * half * k, 0:2 * half * k]
+    r = np.hypot((xx + 0.5) * hp - (cx - x0 + 0.5) * psize, (yy + 0.5) * hp - (cy - y0 + 0.5) * psize)
+    patch = gaussian_filter(contrast * (r <= radius), sigma / hp)[k // 2::k, k // 2::k]
+    rod = NPS.from_radial(f, shape, noise=6.0).correlated_noise(psize, (size, size), "radial", rng)
+    rod[y0:y0 + 2 * half, x0:x0 + 2 * half] += patch
+    write_dicom_slice(folder / "ttf_demo.dcm", rod, psize, description="demo TTF (rod)", window=(40, 300))
+
+    return {"nps": folder / "nps_demo.dcm", "ttf": folder / "ttf_demo.dcm",
+            "truth": {"nps_noise_HU": nps_noise, "psize_mm": psize, "rod_center_px": (cx, cy),
+                      "rod_radius_mm": radius, "rod_contrast_HU": contrast, "psf_sigma_mm": sigma,
+                      "f50_expected": float(np.sqrt(np.log(2) / (2 * np.pi**2)) / sigma)}}

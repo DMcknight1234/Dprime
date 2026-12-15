@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "imquest"
+version = "0.1.0"
+description = "Task-based CT image quality assessment (TTF, NPS, detectability index) following AAPM TG-233"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-2.0-only" }
+dependencies = ["numpy>=1.24", "scipy>=1.10", "pydicom>=2.4", "pydantic>=2.5"]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.7"]
+qt = ["PySide6>=6.6", "pyqtgraph>=0.13.4"]   # LGPL Qt bindings (PyQt6 is GPLv3 - not GPLv2-compatible)
+dev = ["pytest>=7", "matplotlib>=3.7", "PySide6>=6.6", "pyqtgraph>=0.13.4"]
+
+[project.scripts]
+imquest = "imquest.cli:main"
+imquest-gui = "imquest.qt.app:main"
+
+[project.entry-points."imquest.modules"]
+nps = "imquest.modules.nps:NPSModule"
+ttf = "imquest.modules.ttf:TTFModule"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/imquest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
