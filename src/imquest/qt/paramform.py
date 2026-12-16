@@ -5,8 +5,9 @@ from typing import Any, Literal, get_args, get_origin
 
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox, QWidget
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox, QToolButton,
+                               QVBoxLayout, QWidget)
 
 
 def _bounds(info: FieldInfo) -> tuple[float | None, float | None, bool, bool]:
@@ -33,10 +34,31 @@ class ParamForm(QWidget):
         super().__init__(parent)
         self.model_cls = model_cls
         self._widgets: dict[str, QWidget] = {}
-        layout = QFormLayout(self)
-        layout.setContentsMargins(4, 4, 4, 4)
-        layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(2)
+        main = QFormLayout()
+        main.setContentsMargins(4, 4, 4, 4)
+        main.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        outer.addLayout(main)
+        # fields marked json_schema_extra={"advanced": True} go in a collapsed "Advanced options" section
+        self.advanced_toggle = QToolButton()
+        self.advanced_toggle.setObjectName("advancedToggle")
+        self.advanced_toggle.setText("Advanced options")
+        self.advanced_toggle.setCheckable(True)
+        self.advanced_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.advanced_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self.advanced_toggle.setAutoRaise(True)
+        self.advanced_toggle.toggled.connect(self.set_advanced_visible)
+        self.advanced_box = QWidget()
+        adv = QFormLayout(self.advanced_box)
+        adv.setContentsMargins(4, 0, 4, 4)
+        adv.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        has_advanced = False
         for name, info in model_cls.model_fields.items():
+            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+            layout = adv if extra.get("advanced") else main
+            has_advanced |= layout is adv
             w = self._make_widget(name, info)
             self._widgets[name] = w
             if isinstance(w, QCheckBox):
@@ -45,6 +67,20 @@ class ParamForm(QWidget):
                 layout.addRow((info.title or name) + ":", w)
             if info.description:
                 w.setToolTip(info.description)
+        outer.addWidget(self.advanced_toggle)
+        outer.addWidget(self.advanced_box)
+        self.advanced_toggle.setVisible(has_advanced)
+        self.advanced_box.setVisible(False)
+
+    def set_advanced_visible(self, on: bool) -> None:
+        self.advanced_toggle.blockSignals(True)
+        self.advanced_toggle.setChecked(on)
+        self.advanced_toggle.blockSignals(False)
+        self.advanced_toggle.setArrowType(Qt.ArrowType.DownArrow if on else Qt.ArrowType.RightArrow)
+        self.advanced_box.setVisible(on)
+
+    def is_advanced(self, name: str) -> bool:
+        return self.advanced_box.isAncestorOf(self._widgets[name])
 
     def _make_widget(self, name: str, info: FieldInfo) -> QWidget:
         extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
@@ -70,7 +106,7 @@ class ParamForm(QWidget):
             w.valueChanged.connect(lambda _v, n=name: self.changed.emit(n))
         elif info.annotation is float:
             w = QDoubleSpinBox()
-            w.setDecimals(4)
+            w.setDecimals(int(extra.get("decimals", 4)))     # json_schema_extra={"decimals": n} sets the precision
             eps = 10 ** -w.decimals()
             w.setRange(lo + eps * lo_x if lo is not None else -1e9, hi - eps * hi_x if hi is not None else 1e9)
             w.setStepType(QDoubleSpinBox.StepType.AdaptiveDecimalStepType)

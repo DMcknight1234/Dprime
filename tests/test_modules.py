@@ -126,7 +126,7 @@ def test_registry_picks_up_entry_point_plugins(monkeypatch):
 def test_nps_module(demo):
     m, img = get("nps"), load_image(str(demo["nps"]))
     p = m.default_params(img)
-    assert (p.pixel_size_x, p.pixel_size_y) == (0.7, 0.7)
+    assert not any("pixel" in f for f in m.Params.model_fields)          # pixel size comes from the header
     assert m.new_roi(img, p, 120, 120) == (88, 88, 64, 64)               # centred on the click
     assert m.new_roi(img, p, 2, 2) == (0, 0, 64, 64)                     # clamped inside the image
     big = p.model_copy(update={"roi_size": 600})
@@ -218,8 +218,7 @@ def test_ttf_module_validation(demo):
         m.Params(rod_diameter=0)
     with pytest.raises(ValidationError):
         m.Params(center_mode="median")
-    with pytest.raises(ValidationError):
-        m.Params(pixel_size=0)
+    assert not any("pixel" in f for f in m.Params.model_fields)
 
 
 def test_module_export(demo, tmp_path):
@@ -389,3 +388,19 @@ def test_ttf_several_rois(tmp_path):
     assert any(w.startswith("Water: No rod was found") for w in nothing.warnings)
     with pytest.raises(ValueError, match="inside the image"):
         m.run(img, [CircleROI(10, 10, 36.3, "Edge")], p)
+
+
+def test_pixel_size_comes_from_the_dicom_header(tmp_path):
+    """Both modules use the image's pixel spacing; it is not a parameter."""
+    from imquest.demo import write_dicom_slice
+    d = tmp_path / "fine"
+    d.mkdir()
+    rng = np.random.default_rng(0)
+    for i in range(4):
+        write_dicom_slice(d / f"{i}.dcm", rng.normal(0, 10, (128, 128)), 0.5, series_uid="1.2.5", z=float(i))
+    img = load_image(str(d))
+    m = get("nps")
+    res = m.run(img, [(0, 0, 64, 64), (64, 64, 64, 64)], m.default_params(img))
+    v = {x.label: x.text() for x in res.values}
+    assert v["Pixel size"] == "0.5×0.5" and v["Nyquist frequency"] == "1.000"
+    assert res.data.nps.mean() == pytest.approx(100 * 0.5 * 0.5, rel=0.1)   # white noise: sigma^2 * px * py

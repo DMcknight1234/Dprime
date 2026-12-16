@@ -41,8 +41,8 @@ def test_paramform_is_built_from_the_schema(qapp):
     size = f.widget("roi_size")
     assert isinstance(size, QSpinBox) and (size.minimum(), size.maximum(), size.value()) == (8, 1024, 64)
     assert size.suffix() == " px"
-    px = f.widget("pixel_size_x")
-    assert isinstance(px, QDoubleSpinBox) and px.minimum() > 0 and px.suffix() == " mm"
+    assert not any("pixel" in name for name in f.values())          # pixel size is not user-editable
+    assert f.advanced_toggle.isHidden()                             # NPS has no advanced options
     tf = ParamForm(TTFParams)
     assert isinstance(tf.widget("smooth_esf"), QCheckBox)
     combo = tf.widget("center_mode")                            # Literal -> combo box
@@ -55,10 +55,19 @@ def test_paramform_is_built_from_the_schema(qapp):
     f.changed.connect(seen.append)
     size.setValue(96)
     assert seen == ["roi_size"] and f.model().roi_size == 96
-    f.set_values(roi_size=32, pixel_size_x=0.5)                 # programmatic updates do not emit
-    assert seen == ["roi_size"] and f.values()["pixel_size_x"] == pytest.approx(0.5)
+    f.set_values(roi_size=32)                                   # programmatic updates do not emit
+    assert seen == ["roi_size"] and f.values()["roi_size"] == 32
     d = tf.widget("rod_diameter")
-    assert d.minimum() > 0 and d.suffix() == " mm"              # exclusive lower bound (gt) respected
+    assert isinstance(d, QDoubleSpinBox) and d.minimum() > 0 and d.suffix() == " mm"   # gt bound respected
+    advanced = {"upsample", "bin_fraction", "smooth_esf", "monotonic_tolerance", "hann_window"}
+    assert {n for n in tf.values() if tf.is_advanced(n)} == advanced
+    assert not tf.is_advanced("rod_diameter") and not tf.is_advanced("center_mode")
+    assert not tf.advanced_toggle.isHidden() and tf.advanced_box.isHidden()      # collapsed by default
+    tf.advanced_toggle.click()
+    assert not tf.advanced_box.isHidden() and tf.advanced_toggle.isChecked()
+    tf.advanced_toggle.click()
+    assert tf.advanced_box.isHidden()
+    assert tf.model().bin_fraction == pytest.approx(0.1)             # hidden fields still have their values
 
 
 def test_main_window_has_a_tab_per_module(window):
@@ -291,10 +300,11 @@ def test_add_series_pools_slices_and_keeps_rois(window, demo):
     assert p.add_btn.isEnabled() and p.series_list.count() == 1 and not p.remove_series_btn.isEnabled()
     for x, y in [(120, 120), (380, 380)]:
         p._double_clicked(x, y)
-    p.form.widget("pixel_size_x").setValue(0.69)                  # a user edit survives adding a series
+    p.form.widget("roi_size").setValue(70)                        # a user edit survives adding a series
     assert p.load_paths([str(demo["nps_repeat"])], append=True)
     assert p.image.n_series == 2 and p.image.n_slices == 16 and len(p.rois()) == 2
-    assert p.form.values()["pixel_size_x"] == pytest.approx(0.69)
+    assert p.form.values()["roi_size"] == 70
+    p.form.widget("roi_size").setValue(64)
     assert p.series_list.count() == 2 and p.remove_series_btn.isEnabled()
     assert "2 series" in p.file_label.text() and "16 of 16 slices selected from 2 of 2 series" in p.range_label.text()
     assert p.slice_selection().tolist() == list(range(16))

@@ -12,8 +12,6 @@ from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, V
 class NPSParams(BaseModel):
     roi_size: int = Field(64, title="ROI size", ge=8, le=1024, json_schema_extra={"unit": "px"},
                           description="Side length of the square ROIs")
-    pixel_size_x: float = Field(1.0, title="Pixel size x", gt=0, le=10, json_schema_extra={"unit": "mm"})
-    pixel_size_y: float = Field(1.0, title="Pixel size y", gt=0, le=10, json_schema_extra={"unit": "mm"})
 
 
 class NPSModule(AnalysisModule):
@@ -26,9 +24,7 @@ class NPSModule(AnalysisModule):
     Params = NPSParams
 
     def default_params(self, image: LoadedImage | None = None) -> NPSParams:
-        if image is None:
-            return NPSParams()
-        return NPSParams(pixel_size_x=image.psize[0], pixel_size_y=image.psize[1])
+        return NPSParams()
 
     def new_roi(self, image, params, x, y):
         ny, nx = image.shape
@@ -43,7 +39,7 @@ class NPSModule(AnalysisModule):
         if not rois:
             raise ValueError("place at least one ROI on the image")
         idx = image.resolve(slices)
-        nps = measure_nps(image.volume[idx].astype(float), rois, (params.pixel_size_x, params.pixel_size_y),
+        nps = measure_nps(image.volume[idx].astype(float), rois, image.psize,                # from the DICOM header
                           slice_thickness=image.slice_thickness, series_uid=image.series_uid,
                           slices=tuple(int(i) for i in idx))
         px, py = nps.psize

@@ -17,8 +17,7 @@ from .base import (AnalysisModule, CircleROI, Marker, ModuleResult, Plot, Result
 
 
 class TTFParams(BaseModel):
-    pixel_size: float = Field(1.0, title="Pixel size", gt=0, le=10, json_schema_extra={"unit": "mm"})
-    rod_diameter: float = Field(25.4, title="Rod diameter", gt=0, le=200, json_schema_extra={"unit": "mm"},
+    rod_diameter: float = Field(25.4, title="Rod diameter", gt=0, le=200, json_schema_extra={"unit": "mm", "decimals": 2},
                                 description="Nominal diameter of the rod insert (25.4 mm for the Mercury "
                                             "phantom). Used to build the idealised rod for centre finding.")
     center_mode: Literal["per slice", "linear fit", "mean"] = Field(
@@ -26,20 +25,21 @@ class TTFParams(BaseModel):
         description="per slice: each slice uses its own centre. linear fit: centres fitted by a straight line "
                     "through the slices of each series (steadier at low CNR; follows a tilted rod). mean: one "
                     "centre per series.")
-    upsample: int = Field(10, title="Centre upsampling", ge=2, le=20,
+    # --- advanced (shown under "Advanced options"; the defaults follow Chen et al. 2014) ---
+    upsample: int = Field(10, title="Centre upsampling", ge=2, le=20, json_schema_extra={"advanced": True},
                           description="Upsampling factor of the sub-pixel cross-correlation centre search")
-    bin_fraction: float = Field(0.1, title="ESF bin width", ge=0.02, le=1, json_schema_extra={"unit": "px"},
+    bin_fraction: float = Field(0.1, title="ESF bin width", ge=0.02, le=1,
+                                json_schema_extra={"advanced": True, "unit": "px", "decimals": 2},
                                 description="Radial bin width of the ESF as a fraction of the pixel size "
                                             "(Chen et al.: 0.1)")
-    smooth_esf: bool = Field(True, title="Edge-preserving ESF smoothing",
+    smooth_esf: bool = Field(True, title="Edge-preserving ESF smoothing", json_schema_extra={"advanced": True},
                              description="Replace the ESF by the closest monotonic curve (Chen et al. step 3)")
     monotonic_tolerance: float = Field(0.0, title="Monotonic tolerance", ge=0, le=10,
-                                       json_schema_extra={"unit": "%"},
+                                       json_schema_extra={"advanced": True, "unit": "%", "decimals": 1},
                                        description="Allowed fall between neighbouring ESF points, as % of the "
                                                    "edge contrast, to keep edge enhancement (Chen et al.: 0-3 %)")
-    hann_window: bool = Field(True, title="Hann window on LSF",
+    hann_window: bool = Field(True, title="Hann window on LSF", json_schema_extra={"advanced": True},
                               description="Multiply the LSF by a Hann window centred on its peak (step 4)")
-
 
 class TTFModule(AnalysisModule):
     name = "ttf"
@@ -53,12 +53,13 @@ class TTFModule(AnalysisModule):
     Params = TTFParams
 
     def default_params(self, image: LoadedImage | None = None) -> TTFParams:
-        return TTFParams() if image is None else TTFParams(pixel_size=image.psize[0])
+        return TTFParams()
 
     def new_roi(self, image, params, x, y):
         ny, nx = image.shape
-        rod_px = params.rod_diameter / 2 / params.pixel_size
-        r = min(params.rod_diameter / params.pixel_size, x, y, nx - 1 - x, ny - 1 - y)
+        ps = image.psize[0]
+        rod_px = params.rod_diameter / 2 / ps
+        r = min(params.rod_diameter / ps, x, y, nx - 1 - x, ny - 1 - y)
         return None if r < 1.25 * rod_px or r < 4 else (float(x), float(y), float(r))
 
     @staticmethod
@@ -81,7 +82,7 @@ class TTFModule(AnalysisModule):
         if not circles:
             raise ValueError("double-click the centre of a rod to place an ROI first")
         idx = image.resolve(slices)
-        ps = params.pixel_size
+        ps = image.psize[0]                            # pixel size from the DICOM header
         nyq = 1 / (2 * ps)
         rod_r = params.rod_diameter / 2
         multi = len(circles) > 1
@@ -100,7 +101,7 @@ class TTFModule(AnalysisModule):
         if not measured:
             raise ValueError("; ".join(errors))
 
-        groups = [ResultGroup(c.name, k, self._group_values(ttf, c, params), ttf) for k, c, ttf in measured]
+        groups = [ResultGroup(c.name, k, self._group_values(ttf, c, ps), ttf) for k, c, ttf in measured]
         n = measured[0][2].stats["n_slices"]
         denoise = ", ".join(x for x, on in (("slice averaging", n > 1), ("1/10-px bins", params.bin_fraction <= 0.1),
                                             ("monotonic ESF", params.smooth_esf), ("Hann LSF", params.hann_window))
@@ -132,7 +133,7 @@ class TTFModule(AnalysisModule):
         ny, nx = image.shape
         if c.cx - c.r < 0 or c.cy - c.r < 0 or c.cx + c.r > nx - 1 or c.cy + c.r > ny - 1:
             raise ValueError("the ROI circle must lie entirely inside the image")
-        ps = params.pixel_size
+        ps = image.psize[0]
         return measure_ttf(image.volume[idx].astype(float), (c.cx, c.cy), c.r * ps, params.rod_diameter, ps,
                            upsample=params.upsample, center_mode=params.center_mode,
                            groups=image.series_labels()[idx], bin_fraction=params.bin_fraction,
@@ -162,7 +163,7 @@ class TTFModule(AnalysisModule):
         return out
 
     @staticmethod
-    def _group_values(ttf, c: CircleROI, params) -> list[Value]:
+    def _group_values(ttf, c: CircleROI, ps: float) -> list[Value]:
         st = ttf.stats
         n = st["n_slices"]
         ncx, ncy = st["center"]
@@ -183,7 +184,7 @@ class TTFModule(AnalysisModule):
             vals.append(Value("Centre variation (RMS)", st["center_jitter_px"], "px"))
         vals += [
             Value("Edge radius", st["edge_radius"], "mm", ".2f"),
-            Value("ROI radius", c.r * params.pixel_size, "mm", ".2f"),
+            Value("ROI radius", c.r * ps, "mm", ".2f"),
             Value("Hann half-width", st["hann_half_width_mm"], "mm", ".2f"),
         ]
         return vals

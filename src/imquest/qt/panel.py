@@ -68,8 +68,9 @@ class _Circle:
     def update(self) -> None:
         cx, cy, r = self.geometry()
         vals = self.panel.form.values()
-        if "rod_diameter" in vals and vals.get("pixel_size", 0) > 0:
-            ri = vals["rod_diameter"] / 2 / vals["pixel_size"]      # nominal rod edge
+        img = self.panel.image
+        if "rod_diameter" in vals and img is not None:
+            ri = vals["rod_diameter"] / 2 / img.psize[0]             # nominal rod edge
         else:
             ri = r * float(vals.get("inner_ratio", 0.5))
         vx, vy = cx + VIEW_OFFSET, cy + VIEW_OFFSET
@@ -999,7 +1000,7 @@ class ModulePanel(QWidget):
     def _param_changed(self, name: str) -> None:
         if name == "roi_size" and self._rects:
             self._resize_rects(self.form.values()["roi_size"])
-        elif name in ("inner_ratio", "rod_diameter", "pixel_size"):
+        elif name in ("inner_ratio", "rod_diameter"):
             self._update_inner()
 
     # ------------------------------------------------------------- running

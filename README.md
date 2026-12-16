@@ -42,6 +42,8 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
 * **DICOM information** in the image corners: series description, number and date; scanner, kV, mA and mAs
   (per slice, so tube-current modulation shows), CTDIvol, kernel and pitch; slice, z, thickness, matrix,
   pixel size and FOV; window. *View ▸ Show DICOM information* turns it off. No patient information is read.
+* **Pixel size** is always taken from the DICOM header (shown under the file name and in the image
+  overlay); it is not editable.
 * **NPS**: double-click a uniform area to add a square ROI. Drag to move; drag a handle to resize (all ROIs
   stay the same size and the *ROI size* parameter follows); right-click an ROI to remove it.
 * **TTF**: set the *Rod diameter* (25.4 mm for the Mercury phantom), then double-click the centre of each rod
@@ -54,7 +56,8 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
   (for one ROI, also the binned ESF and the Hann window). A banner warns, per ROI, if the effective CNR is
   below 15 (with the number of slices needed), if no rod is found, if the edge is not where the rod
   diameter puts it, or if the centre wanders. Export writes one CSV with a TTF column per ROI, or one
-  `.npz` per ROI.
+  `.npz` per ROI. Centre upsampling, ESF bin width, ESF smoothing, monotonic tolerance and the Hann window
+  are under *Advanced options* (collapsed; the defaults follow Chen et al.).
 * **Results**: plot, a values table (*Copy values*), and *Export…* to CSV or NPZ. `F5` measures,
   `Ctrl+O` opens, `Ctrl+E` exports, `Ctrl+0` fits the view. *View ▸ Dark/Light theme* (remembered).
 
@@ -126,6 +129,7 @@ from imquest.modules import AnalysisModule, ModuleResult, ROIKind, Value
 
 class MyParams(BaseModel):
     threshold: float = Field(10.0, title="Threshold", gt=0, json_schema_extra={"unit": "HU"})
+    # json_schema_extra keys the form understands: "unit", "decimals", "advanced" (collapsed section)
 
 class MyModule(AnalysisModule):
     name, title, roi_kind, Params = "mine", "Mine", ROIKind.CIRCLE, MyParams
