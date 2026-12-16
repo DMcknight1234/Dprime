@@ -28,6 +28,23 @@ from ..image import LoadedImage
 class ROIKind(str, Enum):
     RECTS = "rects"      # list of (x, y, w, h): top-left pixel index and size, all the same size
     CIRCLE = "circle"    # (cx, cy, radius): centre and radius in pixel coordinates (pixel centres at integers)
+    CIRCLES = "circles"  # list of CircleROI: several named circles, each measured separately
+
+
+@dataclass
+class CircleROI:
+    """A named circular ROI in pixel coordinates (pixel centres at integers)."""
+
+    cx: float
+    cy: float
+    r: float
+    name: str = ""
+
+    def moved(self, cx: float, cy: float) -> "CircleROI":
+        return CircleROI(float(cx), float(cy), self.r, self.name)
+
+    def to_dict(self) -> dict:
+        return {"cx": self.cx, "cy": self.cy, "r": self.r, "name": self.name}
 
 
 @dataclass(frozen=True)
@@ -55,6 +72,7 @@ class Series:
     y: np.ndarray
     label: str | None = None
     kind: str = "line"            # "line" or "points"
+    group: int | None = None      # index of the ROI this curve belongs to (front ends colour by ROI)
 
 
 @dataclass
@@ -79,25 +97,42 @@ class Plot:
     def to_dict(self) -> dict:
         return {"title": self.title, "name": self.name, "xlabel": self.xlabel, "ylabel": self.ylabel,
                 "series": [{"x": np.asarray(s.x, float).tolist(), "y": np.asarray(s.y, float).tolist(),
-                            "label": s.label, "kind": s.kind} for s in self.series],
+                            "label": s.label, "kind": s.kind, "group": s.group} for s in self.series],
                 "markers": [{"orientation": m.orientation, "value": float(m.value), "label": m.label,
                              "style": m.style} for m in self.markers],
                 "xlim": self.xlim, "ylim": self.ylim}
 
 
 @dataclass
+class ResultGroup:
+    """Results for one ROI (e.g. one rod) when a module measures several ROIs separately."""
+
+    name: str
+    roi_index: int                # position of the ROI in the list passed to run()
+    values: list[Value]
+    data: Any = None              # native result object for this ROI
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "roi_index": self.roi_index, "values": [v.to_dict() for v in self.values]}
+
+
+@dataclass
 class ModuleResult:
+    """``values`` are shared rows; ``groups`` (if any) hold one column of rows per ROI."""
+
     values: list[Value]
     plot: Plot | None = None
     warnings: list[str] = field(default_factory=list)
     extra_plots: list[Plot] = field(default_factory=list)    # shown as further tabs (e.g. ESF, LSF)
     rois: Any = None              # ROI geometry the module wants shown after the run (e.g. refined centre)
     slice_rois: dict | None = None    # optional per-slice ROI geometry {global slice index: roi}
-    data: Any = None              # native result object (NPS, TTF, ...), used for export
+    data: Any = None              # native result object (NPS, TTF, ...); with groups, the first group's
+    groups: list[ResultGroup] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         """JSON-serialisable description (everything except ``data``)."""
-        out: dict[str, Any] = {"values": [v.to_dict() for v in self.values], "warnings": list(self.warnings)}
+        out: dict[str, Any] = {"values": [v.to_dict() for v in self.values], "warnings": list(self.warnings),
+                               "groups": [g.to_dict() for g in self.groups]}
         if self.plot is not None:
             out["plot"] = self.plot.to_dict()
         out["extra_plots"] = [p.to_dict() for p in self.extra_plots]
@@ -129,11 +164,13 @@ class AnalysisModule(ABC):
         apply to every slice. Raise ``ValueError`` with a user-readable message for invalid input.
         """
 
-    def export(self, result: ModuleResult, path: str | Path) -> None:
-        """Write a result to ``.csv`` or ``.npz`` (default: delegate to the native result object)."""
+    def export(self, result: ModuleResult, path: str | Path) -> list[str]:
+        """Write a result to ``.csv`` or ``.npz`` and return the files written (default: delegate to the
+        native result object)."""
         if result.data is None:
             raise ValueError("this result has nothing to export")
         (result.data.save if str(path).lower().endswith(".npz") else result.data.to_csv)(path)
+        return [str(path)]
 
 
 def slice_values(image: LoadedImage, idx) -> list[Value]:

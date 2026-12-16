@@ -181,3 +181,12 @@ def test_measure_ttf_reports_a_missing_rod():
     imgs, (ps, *_) = _synthetic_rod(noise=0.0, nslices=1, n=240, center=(119.7, 120.3))
     with pytest.raises(ValueError, match="slice 1 of 1: the rod was not found.*rod diameter"):
         measure_ttf(imgs, (119.7 + 40, 120.3), 25.4, 25.4, ps)        # ROI 20 mm away from the rod
+
+
+def test_measure_ttf_signed_contrast():
+    imgs, (ps, *_) = _synthetic_rod(noise=2.0, nslices=2)
+    bright = measure_ttf(imgs, (76, 84), 25.4, 25.4, ps)
+    dark = measure_ttf(-imgs, (76, 84), 25.4, 25.4, ps)
+    assert bright.contrast == pytest.approx(100, rel=0.02) and dark.contrast == pytest.approx(-100, rel=0.02)
+    assert dark.f50 == pytest.approx(bright.f50, rel=0.01)                 # the TTF does not depend on the sign
+    assert dark.stats["cnr"] == pytest.approx(bright.stats["cnr"], rel=0.01) and dark.stats["cnr"] > 0

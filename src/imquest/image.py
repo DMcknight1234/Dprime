@@ -59,6 +59,7 @@ class LoadedImage:
     positions: np.ndarray = field(default_factory=lambda: np.zeros(1))
     slice_spacing: float = np.nan
     segments: list[SeriesSegment] = field(default_factory=list)
+    slice_meta: dict = field(default_factory=dict)  # per-slice arrays: "ma", "mas", "ctdivol" (NaN if absent)
 
     def __post_init__(self) -> None:
         self.volume = np.asarray(self.volume)
@@ -73,6 +74,9 @@ class LoadedImage:
                                            self.slice_thickness, self.slice_spacing, path=self.path)]
         if sum(s.n for s in self.segments) != self.n_slices:
             raise ValueError("the series segments do not add up to the number of slices")
+        for key in ("ma", "mas", "ctdivol"):
+            v = np.asarray(self.slice_meta.get(key, np.full(self.n_slices, np.nan)), dtype=float)
+            self.slice_meta[key] = v if v.shape == (self.n_slices,) else np.full(self.n_slices, np.nan)
 
     # -- geometry -----------------------------------------------------------
     @property
@@ -156,7 +160,9 @@ class LoadedImage:
                                path=self.path, series_uid=self.series_uid, slice_thickness=self.slice_thickness,
                                description=self.description, window=self.window,
                                positions=np.concatenate([self.positions, other.positions]),
-                               slice_spacing=self.slice_spacing, segments=segments)
+                               slice_spacing=self.slice_spacing, segments=segments,
+                               slice_meta={k: np.concatenate([self.slice_meta[k], other.slice_meta[k]])
+                                           for k in self.slice_meta})
         return combined, warnings
 
     def without_series(self, k: int) -> "LoadedImage":
@@ -173,7 +179,8 @@ class LoadedImage:
         return LoadedImage(volume=self.volume[idx], psize=self.psize, path=first.path or self.path,
                            series_uid=first.uid, slice_thickness=first.slice_thickness,
                            description=first.description, window=self.window, positions=self.positions[idx],
-                           slice_spacing=first.slice_spacing, segments=segments)
+                           slice_spacing=first.slice_spacing, segments=segments,
+                           slice_meta={k: v[idx] for k, v in self.slice_meta.items()})
 
 
 def compare_series(segments: list[SeriesSegment]) -> list[str]:
@@ -229,7 +236,7 @@ def load_image(source: Source, series_uid: str | Sequence[str] | None = None, *,
     return LoadedImage(volume=ct.volume, psize=ct.psize, path=path, series_uid=ct.series_uid,
                        slice_thickness=ct.slice_thickness, description=ct.series_description, window=ct.window,
                        positions=ct.positions, slice_spacing=ct.slice_spacing,
-                       segments=[_segment_from_ct(ct, path)])
+                       segments=[_segment_from_ct(ct, path)], slice_meta=dict(ct.slice_meta))
 
 
 def load_single_image(path: str | Path) -> LoadedImage:

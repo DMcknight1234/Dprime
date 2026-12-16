@@ -99,7 +99,7 @@ def test_ttf_workflow_and_roi_resync(window, demo):
     p._double_clicked(258, 249)
     cx, cy, r = p.circle_geometry()
     assert (cx, cy) == pytest.approx((258, 249)) and r == pytest.approx(25.4 / 0.7)   # ROI radius = diameter
-    assert p._inner.rect().width() / 2 == pytest.approx(12.7 / 0.7)                  # nominal rod outline
+    assert p._circles[0].inner.rect().width() / 2 == pytest.approx(12.7 / 0.7)       # nominal rod outline
     res = p.run()
     assert p.table.rowCount() == len(res.values) and res.data.stats["n_slices"] == 8
     cx, cy, r = p.circle_geometry()
@@ -107,7 +107,7 @@ def test_ttf_workflow_and_roi_resync(window, demo):
     assert [p.plot_tabs.tabText(i) for i in range(p.plot_tabs.count())] == ["TTF", "ESF", "LSF"]
     # the rod outline follows the diameter parameter
     p.form.widget("rod_diameter").setValue(20.0)
-    assert p._inner.rect().width() / 2 == pytest.approx(10.0 / 0.7)
+    assert p._circles[0].inner.rect().width() / 2 == pytest.approx(10.0 / 0.7)
     # a wrong diameter produces a warning banner; the extra plot tabs survive a re-run
     p.plot_tabs.setCurrentIndex(2)
     p.run()
@@ -367,3 +367,113 @@ def test_ttf_with_a_repositioned_repeat_scan(window, demo):
     cx, cy, _ = p.circle_geometry()                               # ROI moves to that slice's centre
     assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px_repeat"], abs=0.1)
     assert res.data.f50 == pytest.approx(demo["truth"]["f50_expected"], rel=0.03)
+
+
+
+def _wheel(viewer, delta, ctrl=False):
+    """Send a real wheel event to the image view."""
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    vp = viewer.glw.viewport()
+    pos = viewer.glw.mapFromScene(viewer.view.sceneBoundingRect().center())
+    mods = Qt.KeyboardModifier.ControlModifier if ctrl else Qt.KeyboardModifier.NoModifier
+    ev = QWheelEvent(QPointF(pos), QPointF(vp.mapToGlobal(pos)), QPoint(), QPoint(0, delta),
+                     Qt.MouseButton.NoButton, mods, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(vp, ev)
+    QApplication.processEvents()
+
+
+def test_wheel_scrolls_slices_and_ctrl_wheel_zooms(window, demo):
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    for _ in range(3):
+        QApplication.processEvents()
+    v = p.viewer
+    start, rng0 = v.current_slice, v.view.viewRange()
+    _wheel(v, -120)                                              # towards the user: next slice
+    assert v.current_slice == start + 1 and v.view.viewRange() == rng0
+    _wheel(v, 120)
+    _wheel(v, 120)
+    assert v.current_slice == start - 1
+    _wheel(v, 60)                                                # half a notch (touchpad): nothing yet
+    assert v.current_slice == start - 1
+    _wheel(v, 60)
+    assert v.current_slice == start - 2
+    _wheel(v, 120, ctrl=True)                                    # Ctrl: zoom, slice unchanged
+    rng1 = v.view.viewRange()
+    assert v.current_slice == start - 2
+    assert (rng1[0][1] - rng1[0][0]) < (rng0[0][1] - rng0[0][0])
+    one = sorted(demo["nps"].iterdir())[0]
+    from imquest.image import load_image
+    p.set_image(load_image(str(one), whole_series=False))       # a single image: the wheel zooms
+    for _ in range(2):
+        QApplication.processEvents()
+    r0 = p.viewer.view.viewRange()
+    _wheel(p.viewer, 120)
+    assert (p.viewer.view.viewRange()[0][1] - p.viewer.view.viewRange()[0][0]) < (r0[0][1] - r0[0][0])
+
+
+def test_dicom_overlay(window, demo):
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    p.load_paths([str(demo["nps_repeat"])], append=True)
+    p.viewer.set_slice(2)
+    o = {k: lab.text() for k, lab in p.viewer.overlay.items()}
+    assert o["tl"].startswith("demo NPS (uniform)") and "Series 1 (1 of 2)" in o["tl"] and "2026-12-16" in o["tl"]
+    assert "imquest synthetic demo" in o["tr"] and "120 kV · 220 mA · 110 mAs" in o["tr"]   # slice 3's values
+    assert "CTDIvol 8.80 mGy" in o["tr"] and "Kernel STANDARD" in o["tr"]
+    assert o["bl"].startswith("Slice 3 / 8 · z -3.75 mm") and "FOV 358.4 mm" in o["bl"]
+    assert o["br"] == "W 120  L 0"
+    p.level.setValue(40)
+    assert p.viewer.overlay["br"].text() == "W 120  L 40"
+    p.viewer.set_slice(9)
+    assert "Series 3 (2 of 2)" in p.viewer.overlay["tl"].text()           # the repeat's DICOM series number
+    assert all(not lab.isHidden() for lab in p.viewer.overlay.values())
+    window.overlay_action.setChecked(False)                       # View ▸ Show DICOM information
+    assert all(lab.isHidden() for lab in p.viewer.overlay.values()) and window.settings.value("overlay") in (False, "false")
+    window.overlay_action.setChecked(True)
+    assert not p.viewer.overlay["tl"].isHidden()
+
+
+def test_several_ttf_rois(window, demo, tmp_path):
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_modules import _two_rods
+    d, bright, dark = _two_rods(tmp_path)
+    p = window.panels[1]
+    p.load_path(str(d))
+    assert p.roi_list.isVisibleTo(p) and p.module.roi_kind.value == "circles"
+    p._double_clicked(bright[0] + 1, bright[1] - 1)
+    p._double_clicked(dark[0] - 1, dark[1] + 2)
+    assert [c.name for c in p._circles] == ["Rod 1", "Rod 2"] and p._circles[0].color != p._circles[1].color
+    assert [p.roi_list.item(i).text() for i in range(2)] == ["Rod 1", "Rod 2"] and "2 ROIs" in p.roi_count.text()
+    p.rename_circle(1, "Air")
+    assert p._circles[1].name == "Air" and p._circles[1].label.toPlainText() == "Air"
+    res = p.run()
+    assert res is not None and [g.name for g in res.groups] == ["Rod 1", "Air"]
+    t = p.table
+    assert t.columnCount() == 4 and [t.horizontalHeaderItem(j).text() for j in range(4)] == ["Quantity", "Rod 1", "Air", "Unit"]
+    rows = {t.item(i, 0).text(): i for i in range(t.rowCount())}
+    assert float(t.item(rows["Contrast"], 2).text()) == pytest.approx(-1000, rel=0.02)
+    assert float(t.item(rows["Contrast"], 1).text()) == pytest.approx(120, rel=0.03)
+    assert t.columnSpan(rows["Pixel size"], 1) == 2                 # shared rows span the ROI columns
+    assert [(c.geometry()[0], c.geometry()[1]) for c in p._circles] == [pytest.approx(bright, abs=0.1),
+                                                                         pytest.approx(dark, abs=0.1)]
+    legend = [item[1].text for item in p.plot_item.legend.items]
+    assert legend[:2] == ["Rod 1", "Air"]
+    curves = [it for it in p.plot_item.listDataItems() if it.opts["pen"] is not None]
+    assert curves[1].opts["pen"].color().name() == p._circles[1].color
+    p.rename_circle(0, "Polystyrene")                              # renaming updates table and legend
+    assert t.horizontalHeaderItem(1).text() == "Polystyrene"
+    assert [item[1].text for item in p.plot_item.legend.items][0] == "Polystyrene"
+    p.copy_values()
+    assert QApplication.clipboard().text().splitlines()[0] == "Quantity\tPolystyrene\tAir\tUnit"
+    assert p.export_to(str(tmp_path / "multi.csv"))
+    assert (tmp_path / "multi.csv").read_text().splitlines()[0] == "f,Polystyrene,Air"
+    p.roi_list.setCurrentRow(1)
+    p.remove_selected_circle()                                     # removing an ROI clears the result
+    assert len(p._circles) == 1 and p.result is None and t.columnCount() == 3
+    p._double_clicked(dark[0], dark[1])
+    assert p._circles[1].name == "Rod 1" and p._circles[1].color == "#1fb5e8"       # lowest free name, freed colour
+    p.clear_rois()
+    assert p._circles == [] and p.roi_list.count() == 0

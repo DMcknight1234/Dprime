@@ -95,7 +95,7 @@ def test_load_single_image_rejects_series(tmp_path):
 def test_registry_discovers_builtin_modules():
     mods = discover()
     assert [m.name for m in mods][:2] == ["nps", "ttf"]
-    assert get("ttf").roi_kind is ROIKind.CIRCLE and get("nps").roi_kind is ROIKind.RECTS
+    assert get("ttf").roi_kind is ROIKind.CIRCLES and get("nps").roi_kind is ROIKind.RECTS
     with pytest.raises(KeyError):
         get("nope")
 
@@ -167,9 +167,12 @@ def test_ttf_module(demo):
     assert v["Edge radius"].value == pytest.approx(truth["rod_diameter_mm"] / 2, abs=0.1)
     assert v["Slices used"].value == "8 (1–8 of 8)" and res.data.stats["n_slices"] == 8
     assert v["Slices needed for CNR 15"].value == 1 and res.warnings == []
-    assert res.rois[:2] == pytest.approx(truth["rod_center_px"], abs=0.1)     # mean refined centre
+    assert (res.rois[0].cx, res.rois[0].cy) == pytest.approx(truth["rod_center_px"], abs=0.1)   # refined centre
+    assert res.rois[0].name == "Rod 1" and res.groups == []                   # one ROI: a plain table
+    assert v["Rod mean"].value == pytest.approx(120, abs=3) and v["Background mean"].value == pytest.approx(0, abs=2)
     assert [pl.name for pl in res.extra_plots] == ["ESF", "LSF"]
-    assert any(s.label == "TTF without ESF/LSF denoising" for s in res.plot.series)
+    assert [s.label for s in res.plot.series if s.kind == "line"] == ["TTF"]  # no undenoised curve
+    assert "ttf_unsmoothed" not in res.data.stats
     json.dumps(res.to_dict())
 
 
@@ -318,7 +321,71 @@ def test_pooling_repeat_scans(demo):
     assert centres[8:] == pytest.approx(np.tile(truth["rod_center_px_repeat"], (8, 1)), abs=0.1)
     assert st["center_jitter_px"] < 0.1 and res.warnings == []          # variation measured within each scan
     assert res.data.f50 == pytest.approx(truth["f50_expected"], rel=0.03)
-    assert res.slice_rois[12][:2] == pytest.approx(truth["rod_center_px_repeat"], abs=0.1)
+    assert (res.slice_rois[12][0].cx, res.slice_rois[12][0].cy) == pytest.approx(truth["rod_center_px_repeat"],
+                                                                                abs=0.1)
     mean = ttf_m.run(t, ttf_m.new_roi(t, p, 258, 249), p.model_copy(update={"center_mode": "mean"}))
     assert len({tuple(np.round(c, 6)) for c in mean.data.stats["centers"]}) == 2     # one centre per series
     assert mean.data.f50 == pytest.approx(truth["f50_expected"], rel=0.03)
+
+
+
+# ------------------------------------------------------------------ several TTF ROIs
+def _two_rods(tmp_path, n=3):
+    """A water background with a bright rod (+120 HU) and a dark rod (-1000 HU, air)."""
+    from imquest.demo import _rod_patch, write_dicom_slice
+    rng = np.random.default_rng(5)
+    d = tmp_path / "rods"
+    d.mkdir()
+    bright, dark = (150.3, 160.6), (350.2, 340.7)
+    for i in range(n):
+        img = rng.normal(0, 5, (512, 512))
+        for (cx, cy), c in ((bright, 120.0), (dark, -1000.0)):
+            patch, x0, y0 = _rod_patch(cx, cy, 0.7, 12.7, 0.6, c)
+            img[y0:y0 + patch.shape[0], x0:x0 + patch.shape[1]] += patch
+        write_dicom_slice(d / f"{i}.dcm", img, 0.7, series_uid="1.2.77", z=float(i), description="two rods")
+    return d, bright, dark
+
+
+def test_ttf_negative_contrast_for_a_dark_rod(tmp_path):
+    from imquest.modules import CircleROI
+    d, bright, dark = _two_rods(tmp_path)
+    img, m = load_image(str(d)), get("ttf")
+    p = m.default_params(img)
+    res = m.run(img, [CircleROI(dark[0] - 2, dark[1] + 2, 36.3, "Air")], p)
+    v = {x.label: x.value for x in res.values}
+    assert v["Contrast"] == pytest.approx(-1000, rel=0.02) and res.data.contrast < 0
+    assert v["Rod mean"] == pytest.approx(-1000, abs=20)
+    assert v["f50"] == pytest.approx(np.sqrt(np.log(2) / (2 * np.pi**2)) / 0.6, rel=0.03)
+    assert v["CNR (per slice)"] > 0 and res.warnings == []
+
+
+def test_ttf_several_rois(tmp_path):
+    from imquest.modules import CircleROI
+    d, bright, dark = _two_rods(tmp_path)
+    img, m = load_image(str(d)), get("ttf")
+    p = m.default_params(img)
+    rois = [CircleROI(bright[0] + 1, bright[1] - 2, 36.3, "Poly"), (dark[0], dark[1], 36.3)]
+    res = m.run(img, rois, p)
+    assert [g.name for g in res.groups] == ["Poly", "Rod 2"] and [g.roi_index for g in res.groups] == [0, 1]
+    contrast = [{v.label: v.value for v in g.values}["Contrast"] for g in res.groups]
+    assert contrast[0] == pytest.approx(120, rel=0.03) and contrast[1] == pytest.approx(-1000, rel=0.02)
+    assert res.data is res.groups[0].data
+    assert {v.label for v in res.values} >= {"Rod diameter (nominal)", "Pixel size", "Slices used"}
+    assert [s.group for s in res.plot.series if s.kind == "line"] == [0, 1]
+    assert [s.label for s in res.plot.series if s.kind == "line"] == ["Poly", "Rod 2"]
+    assert [(r.cx, r.cy) for r in res.rois] == [pytest.approx(bright, abs=0.1), pytest.approx(dark, abs=0.1)]
+    json.dumps(res.to_dict())
+    # export: a CSV with a column per ROI, or one npz per ROI
+    out = m.export(res, tmp_path / "ttf.csv")
+    assert (tmp_path / "ttf.csv").read_text().splitlines()[0] == "f,Poly,Rod 2" and len(out) == 1
+    files = m.export(res, tmp_path / "ttf.npz")
+    assert sorted(f.rsplit("/", 1)[-1] for f in files) == ["ttf_Poly.npz", "ttf_Rod_2.npz"]
+    from imquest import TTF
+    assert TTF.load(files[1]).contrast == pytest.approx(-1000, rel=0.02)
+    # one bad ROI does not stop the others; warnings name the ROI
+    bad = m.run(img, rois + [CircleROI(10, 10, 36.3, "Edge")], p)
+    assert [g.name for g in bad.groups] == ["Poly", "Rod 2"] and bad.warnings[0].startswith("Edge:")
+    nothing = m.run(img, rois + [CircleROI(256, 80, 36.3, "Water")], p)
+    assert any(w.startswith("Water: No rod was found") for w in nothing.warnings)
+    with pytest.raises(ValueError, match="inside the image"):
+        m.run(img, [CircleROI(10, 10, 36.3, "Edge")], p)

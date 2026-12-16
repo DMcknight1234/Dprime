@@ -1,4 +1,7 @@
-"""Image viewer: pyqtgraph view with a window/level histogram.
+"""Image viewer: pyqtgraph view with a window/level histogram, slice scrolling and a text overlay.
+
+Mouse: the wheel scrolls through the slices, Ctrl + wheel zooms (a single image zooms with the plain
+wheel too), dragging pans.
 
 Coordinate conventions: ``pixels[row, col]`` occupies view coordinates ``[col, col+1) x [row, row+1)``;
 the analysis modules use *pixel-centre* coordinates (pixel ``i`` is centred on ``i``), so
@@ -8,12 +11,46 @@ from __future__ import annotations
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QVBoxLayout, QWidget
 
 pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
 
 VIEW_OFFSET = 0.5
+WHEEL_STEP = 120                                    # one wheel notch (finer touchpad deltas are accumulated)
+
+
+class SliceViewBox(pg.ViewBox):
+    """A ViewBox whose plain wheel scrolls slices; Ctrl + wheel (or a single image) zooms."""
+
+    sigScroll = Signal(int)                         # +1 = next slice, -1 = previous
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.scroll_slices = False
+        self._acc = 0
+
+    def wheelEvent(self, ev, axis=None):
+        if not self.scroll_slices or ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            super().wheelEvent(ev, axis)
+            return
+        self._acc += ev.delta()
+        steps = int(self._acc / WHEEL_STEP)
+        if steps:
+            self._acc -= steps * WHEEL_STEP
+            self.sigScroll.emit(-steps)             # wheel towards the user (negative delta) = next slice
+        ev.accept()
+
+
+class _ResizeWatcher(QObject):
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self.callback()
+        return False
 
 
 class ImageViewer(QWidget):
@@ -27,7 +64,9 @@ class ImageViewer(QWidget):
         self.pixels: np.ndarray | None = None       # the displayed slice
         self.volume: np.ndarray | None = None
         self.glw = pg.GraphicsLayoutWidget()
-        self.view = self.glw.addViewBox(row=0, col=0, lockAspect=True, invertY=True, enableMenu=False)
+        self.view = SliceViewBox(lockAspect=True, invertY=True, enableMenu=False)
+        self.glw.addItem(self.view, row=0, col=0)
+        self.view.sigScroll.connect(self.step)
         self.img = pg.ImageItem()
         self.view.addItem(self.img)
         self.hist = pg.HistogramLUTItem(gradientPosition="right")
@@ -61,6 +100,22 @@ class ImageViewer(QWidget):
         scene = self.glw.scene()
         scene.sigMouseClicked.connect(self._clicked)
         scene.sigMouseMoved.connect(self._moved)
+        # corner text overlay (DICOM information); labels ignore the mouse
+        self.overlay: dict[str, QLabel] = {}
+        for corner in ("tl", "tr", "bl", "br"):
+            lab = QLabel(self.glw.viewport())
+            lab.setObjectName(f"overlay_{corner}")
+            lab.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            lab.setTextFormat(Qt.TextFormat.PlainText)
+            lab.setAlignment(Qt.AlignmentFlag.AlignRight if corner.endswith("r") else Qt.AlignmentFlag.AlignLeft)
+            lab.setStyleSheet("color: #f0f0f0; background: rgba(0, 0, 0, 110); padding: 2px 4px; "
+                              "border-radius: 3px; font-size: 11px;")
+            lab.hide()
+            self.overlay[corner] = lab
+        self._overlay_on = True
+        self._watcher = _ResizeWatcher(self._place_overlay)
+        self.glw.viewport().installEventFilter(self._watcher)
+        self.view.sigResized.connect(lambda *_: self._place_overlay())
 
     # -- content ----------------------------------------------------------
     def set_image(self, pixels: np.ndarray, window: tuple[float, float]) -> None:
@@ -77,6 +132,7 @@ class ImageViewer(QWidget):
         self.slider.setValue(start)
         self.slider.blockSignals(False)
         self.slice_bar.setVisible(n > 1)
+        self.view.scroll_slices = n > 1
         self.pixels = self.volume[start]
         self.img.setImage(self.pixels, autoLevels=False)
         self.set_window(*window)
@@ -104,6 +160,30 @@ class ImageViewer(QWidget):
         self.pixels = self.volume[i]
         self.img.setImage(self.pixels, autoLevels=False)      # keeps the current window levels
         self.sliceChanged.emit(i)
+
+    # -- overlay ------------------------------------------------------------
+    def set_overlay(self, tl: str = "", tr: str = "", bl: str = "", br: str = "") -> None:
+        """Text for the four corners of the image area (empty hides a corner)."""
+        for corner, text in (("tl", tl), ("tr", tr), ("bl", bl), ("br", br)):
+            lab = self.overlay[corner]
+            lab.setText(text)
+            lab.adjustSize()
+            lab.setVisible(bool(text) and self._overlay_on)
+        self._place_overlay()
+
+    def set_overlay_visible(self, on: bool) -> None:
+        self._overlay_on = bool(on)
+        for lab in self.overlay.values():
+            lab.setVisible(self._overlay_on and bool(lab.text()))
+
+    def _place_overlay(self) -> None:
+        """Pin the labels to the corners of the image view (not the histogram)."""
+        r = self.glw.mapFromScene(self.view.sceneBoundingRect()).boundingRect()
+        m = 6
+        for corner, lab in self.overlay.items():
+            x = r.left() + m if corner.endswith("l") else r.right() - lab.width() - m
+            y = r.top() + m if corner.startswith("t") else r.bottom() - lab.height() - m
+            lab.move(int(x), int(y))
 
     def set_window(self, level: float, width: float) -> None:
         self.hist.setLevels(level - width / 2, level + width / 2)

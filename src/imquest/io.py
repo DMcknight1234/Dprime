@@ -27,6 +27,7 @@ class CTVolume:
     window: tuple[float, float] | None = None    # (level, width) from the first image's header
     files: list[Path] = field(default_factory=list)
     acquisition: dict = field(default_factory=dict)   # kernel, kVp, mAs, ... (see ACQUISITION_TAGS)
+    slice_meta: dict = field(default_factory=dict)    # per-slice arrays (see SLICE_TAGS)
 
     @property
     def psize(self) -> tuple[float, float]:
@@ -71,7 +72,20 @@ ACQUISITION_TAGS = {
     "model": "ManufacturerModelName",
     "study_date": "StudyDate",
     "series_number": "SeriesNumber",
+    "protocol": "ProtocolName",
+    "pitch": "SpiralPitchFactor",
 }
+NUMERIC_TAGS = ("kvp", "mas", "ctdivol", "recon_diameter", "pitch")
+
+# DICOM attributes that may change from slice to slice (tube current modulation)
+SLICE_TAGS = {"ma": "XRayTubeCurrent", "mas": "Exposure", "ctdivol": "CTDIvol"}
+
+
+def _num(ds, tag) -> float:
+    try:
+        return float(getattr(ds, tag))
+    except (AttributeError, TypeError, ValueError):
+        return float("nan")
 
 
 def acquisition_info(ds) -> dict:
@@ -83,7 +97,7 @@ def acquisition_info(ds) -> dict:
         if isinstance(v, pydicom.multival.MultiValue):
             v = "\\".join(str(x) for x in v)
         try:
-            out[key] = float(v) if key in ("kvp", "mas", "ctdivol", "recon_diameter") else str(v)
+            out[key] = float(v) if key in NUMERIC_TAGS else str(v)
         except (TypeError, ValueError):
             out[key] = str(v)
     return out
@@ -192,7 +206,9 @@ def load_ct_series(source: Source, series_uid: str | None = None, progress: Prog
                     slice_thickness=float(getattr(ds0, "SliceThickness", np.nan) or np.nan),
                     slice_spacing=abs(spacing), series_uid=chosen.uid, positions=positions,
                     series_description=chosen.description, window=window,
-                    files=[f for *_, f in slices], acquisition=acquisition_info(ds0))
+                    files=[f for *_, f in slices], acquisition=acquisition_info(ds0),
+                    slice_meta={key: np.array([_num(ds, tag) for _, _, ds, _ in slices])
+                                for key, tag in SLICE_TAGS.items()})
 
 
 def _z_of(ds) -> float:

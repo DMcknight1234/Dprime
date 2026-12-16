@@ -36,16 +36,25 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
   edge spread function and reports the per-slice background noise. With several series the TTF finds the
   rod again in each one, so a phantom repositioned between scans is handled.
 * **Display window**: level/width boxes, or drag the lines on the histogram next to the image; *Auto* returns
-  to the DICOM header window. Mouse wheel zooms, drag pans, *Fit view* resets. The status bar shows
-  x, y and HU under the cursor.
+  to the DICOM header window. The **mouse wheel scrolls through the slices; Ctrl + wheel zooms** (a single
+  image zooms with the plain wheel); drag pans; *Fit view* resets. The status bar shows x, y and HU under
+  the cursor.
+* **DICOM information** in the image corners: series description, number and date; scanner, kV, mA and mAs
+  (per slice, so tube-current modulation shows), CTDIvol, kernel and pitch; slice, z, thickness, matrix,
+  pixel size and FOV; window. *View ▸ Show DICOM information* turns it off. No patient information is read.
 * **NPS**: double-click a uniform area to add a square ROI. Drag to move; drag a handle to resize (all ROIs
   stay the same size and the *ROI size* parameter follows); right-click an ROI to remove it.
-* **TTF**: set the *Rod diameter* (25.4 mm for the Mercury phantom), then double-click the rod centre. The
+* **TTF**: set the *Rod diameter* (25.4 mm for the Mercury phantom), then double-click the centre of each rod
+  to measure. Every ROI gets its own colour and a default name (*Rod 1*, *Rod 2*, ...); double-click a name
+  in the ROI list to rename it (e.g. *Air*, *Bone*), *Remove ROI* or right-click a circle to delete it. The
   solid circle is the ROI (radius = rod diameter, as in Chen et al.); the dashed circle is the nominal rod
-  edge. The exact centre of every slice is found automatically and the ROI moves to it. The *ESF* and
-  *LSF* tabs show the binned/smoothed ESF and the LSF with its Hann window, and the TTF plot also shows the
-  TTF without ESF/LSF denoising for comparison. A banner warns if the effective CNR is below 15 (with the
-  number of slices needed), if the edge is not where the rod diameter puts it, or if the centre wanders.
+  edge. The exact centre of every slice is found automatically and the ROIs move to it. Each ROI gets a
+  TTF curve in its colour and a column in the results table. Contrast is signed (rod minus background), so
+  rods darker than the background, such as air, are negative. The *ESF* and *LSF* tabs show the ESF and LSF
+  (for one ROI, also the binned ESF and the Hann window). A banner warns, per ROI, if the effective CNR is
+  below 15 (with the number of slices needed), if no rod is found, if the edge is not where the rod
+  diameter puts it, or if the centre wanders. Export writes one CSV with a TTF column per ROI, or one
+  `.npz` per ROI.
 * **Results**: plot, a values table (*Copy values*), and *Export…* to CSV or NPZ. `F5` measures,
   `Ctrl+O` opens, `Ctrl+E` exports, `Ctrl+0` fits the view. *View ▸ Dark/Light theme* (remembered).
 

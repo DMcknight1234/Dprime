@@ -229,9 +229,9 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     # plateaus: rod interior (inside half the radius) and outer background annulus
     core = float(v_all[r_all <= 0.5 * rod_r].mean())
     bg = float(v_all[r_all >= bg_lo].mean())
-    contrast = abs(core - bg)
+    contrast = core - bg                                   # signed: negative for a rod darker than background
     noise = float(np.mean(noise))
-    if contrast <= 0:
+    if contrast == 0:
         raise ValueError("no contrast between the rod and the background")
 
     # 3) ESF in bins of bin_fraction x pixel size; empty bins (near the centre) are interpolated
@@ -264,7 +264,6 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     f_max = float(np.ceil(2 * nyq * np.sqrt(2))) if f_max is None else f_max
     f = np.linspace(0.0, f_max, int(round(f_max * 64)) + 1)
     lsf, lsf_w, window, peak, half, ttf = lsf_and_ttf(esf, hann)
-    *_, ttf_plain = lsf_and_ttf(esf_raw, False)     # no smoothing, no Hann: for comparison
 
     # edge radius: where the ESF crosses 50 % (more robust than the LSF's single highest bin)
     lo = int(0.5 * rod_r / dr)
@@ -282,7 +281,7 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
         m = groups == g
         dev[m] = np.sum((raw_centers[m] - raw_centers[m].mean(0)) ** 2, axis=1)
     jitter = float(np.sqrt(dev.mean())) if n_sl > len(np.unique(groups)) else 0.0
-    cnr = contrast / noise if noise > 0 else np.inf
+    cnr = abs(contrast) / noise if noise > 0 else np.inf
     stats = {
         "f10": _crossing(f, ttf, 0.1), "f50": _crossing(f, ttf, 0.5), "noise": noise,
         "n_slices": n_sl, "center": (float(centers[:, 0].mean()), float(centers[:, 1].mean())),
@@ -291,7 +290,6 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
         "edge_radius": edge_r, "lsf_peak_radius": float(grid[peak]), "cnr": float(cnr), "cnr_effective": float(cnr * np.sqrt(n_sl)),
         "slices_for_cnr15": int(np.ceil((CNR_TARGET / cnr) ** 2)) if cnr > 0 else None,
         "hann_half_width_mm": float(half * dr),
-        "ttf_unsmoothed": ttf_plain,
         "profiles": {"r": grid, "esf_raw": esf_raw, "esf": esf, "lsf": lsf, "lsf_windowed": lsf_w, "window": window,
                      "core_HU": core, "background_HU": bg},
     }

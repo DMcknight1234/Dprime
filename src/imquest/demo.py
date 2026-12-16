@@ -105,8 +105,13 @@ def write_demo_dicoms(folder: str | Path, size: int = 512, psize: float = 0.7, n
                 img = rod_src.correlated_noise(psize, (size, size), "radial", rng)
                 img[y0:y0 + patch.shape[0], x0:x0 + patch.shape[1]] += patch
             z = (i - (n_slices - 1) / 2) * thickness
+            tags = {"Manufacturer": "imquest", "ManufacturerModelName": "synthetic demo", "KVP": 120,
+                    "ConvolutionKernel": "STANDARD", "XRayTubeCurrent": 200 + 10 * i, "Exposure": 100 + 5 * i,
+                    "CTDIvol": round(8.0 + 0.4 * i, 2), "ReconstructionDiameter": round(size * psize, 1),
+                    "StudyDate": "20261216"}
             write_dicom_slice(d / f"slice_{i + 1:03d}.dcm", img, psize, series_uid=uid, description=desc,
-                              z=z, thickness=thickness, window=window, instance=i + 1, series_number=number)
+                              z=z, thickness=thickness, window=window, instance=i + 1, series_number=number,
+                              extra=tags)
         out[name] = d
 
     out["truth"] = {"nps_noise_HU": nps_noise, "rod_noise_HU": rod_noise, "psize_mm": psize,

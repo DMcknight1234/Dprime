@@ -39,6 +39,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.cursor_label)
         self.statusBar().showMessage("Open a DICOM image or series on each tab to begin.")
         self._build_menus()
+        self.set_overlay_visible(self.overlay_action.isChecked())
         geom = self.settings.value("geometry")
         if geom is not None:
             self.restoreGeometry(geom)
@@ -64,6 +65,10 @@ class MainWindow(QMainWindow):
         self._act(view, "&Fit image to window", "Ctrl+0", lambda: self.current_panel().viewer.fit())
         self._act(view, "&Previous slice", "PgUp", lambda: self.current_panel().viewer.step(-1))
         self._act(view, "&Next slice", "PgDown", lambda: self.current_panel().viewer.step(1))
+        self.overlay_action = QAction("Show &DICOM information", self, checkable=True)
+        self.overlay_action.setChecked(self.settings.value("overlay", True, type=bool))
+        self.overlay_action.toggled.connect(self.set_overlay_visible)
+        view.addAction(self.overlay_action)
         view.addSeparator()
         group = QActionGroup(self)
         for name in ("dark", "light"):
@@ -94,6 +99,11 @@ class MainWindow(QMainWindow):
         for p in self.panels:
             p.apply_theme(self.theme)
         self.settings.setValue("theme", name)
+
+    def set_overlay_visible(self, on: bool) -> None:
+        for p in self.panels:
+            p.viewer.set_overlay_visible(on)
+        self.settings.setValue("overlay", bool(on))
 
     def _hover(self, text: str) -> None:
         self.cursor_label.setText(text)

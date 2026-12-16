@@ -17,13 +17,69 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialog
 
 from ..image import LoadedImage, auto_window, compare_series, load_image
 from ..io import MultipleSeriesError, SeriesInfo
-from ..modules import AnalysisModule, ModuleResult, Plot, ROIKind
+from ..modules import AnalysisModule, CircleROI, ModuleResult, Plot, ROIKind
 from .paramform import ParamForm
 from .theme import DARK, Theme
 from .viewer import VIEW_OFFSET, ImageViewer
 
 DICOM_FILTER = "DICOM images (*.dcm *.DCM *.ima *.IMA);;All files (*)"
 _STYLES = {"dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine, "solid": Qt.PenStyle.SolidLine}
+# colours of the circle ROIs (and their curves): bright on grey images, readable on light and dark plots
+ROI_COLORS = ("#f2b705", "#1fb5e8", "#ef4f9a", "#3fbf5c", "#ff7f32", "#9a7bff", "#e8453c", "#21c7b4")
+
+
+class _Circle:
+    """A circle ROI on the image with its rod outline, centre mark and name label."""
+
+    def __init__(self, panel: "ModulePanel", cx: float, cy: float, r: float, name: str, color: str):
+        self.panel, self.name, self.color = panel, name, color
+        pen = pg.mkPen(color, width=2)
+        self.roi = pg.CircleROI((cx + VIEW_OFFSET - r, cy + VIEW_OFFSET - r), (2 * r, 2 * r), pen=pen,
+                                removable=True, maxBounds=panel._bounds_rect())
+        self.inner = pg.QtWidgets.QGraphicsEllipseItem()
+        self.inner.setPen(pg.mkPen(color, width=1.5, style=Qt.PenStyle.DashLine))
+        self.mark = pg.ScatterPlotItem(symbol="+", size=12, pen=pen, brush=None)
+        self.label = pg.TextItem(name, color=color, anchor=(0.5, 1.0))
+        for item in (self.roi, self.inner, self.mark, self.label):
+            panel.viewer.add_item(item)
+        self.roi.sigRegionChanged.connect(lambda *_: self.update())
+        self.roi.sigRemoveRequested.connect(lambda *_: panel.remove_circle(self))
+        self.update()
+
+    def geometry(self) -> tuple[float, float, float]:
+        p, s = self.roi.pos(), self.roi.size()
+        return p.x() + s.x() / 2 - VIEW_OFFSET, p.y() + s.y() / 2 - VIEW_OFFSET, s.x() / 2
+
+    def to_roi(self) -> CircleROI:
+        return CircleROI(*self.geometry(), self.name)
+
+    def move(self, cx: float, cy: float, r: float | None = None) -> None:
+        r = self.geometry()[2] if r is None else r
+        self.roi.setPos((cx + VIEW_OFFSET - r, cy + VIEW_OFFSET - r), update=False)
+        self.roi.setSize((2 * r, 2 * r))
+
+    def set_name(self, name: str) -> None:
+        self.name = name
+        self.label.setText(name)
+
+    def set_selected(self, on: bool) -> None:
+        self.roi.setPen(pg.mkPen(self.color, width=3.5 if on else 2))
+
+    def update(self) -> None:
+        cx, cy, r = self.geometry()
+        vals = self.panel.form.values()
+        if "rod_diameter" in vals and vals.get("pixel_size", 0) > 0:
+            ri = vals["rod_diameter"] / 2 / vals["pixel_size"]      # nominal rod edge
+        else:
+            ri = r * float(vals.get("inner_ratio", 0.5))
+        vx, vy = cx + VIEW_OFFSET, cy + VIEW_OFFSET
+        self.inner.setRect(QRectF(vx - ri, vy - ri, 2 * ri, 2 * ri))
+        self.mark.setData([vx], [vy])
+        self.label.setPos(vx, vy - r)
+
+    def remove(self) -> None:
+        for item in (self.roi, self.inner, self.mark, self.label):
+            self.panel.viewer.remove_item(item)
 
 
 class LoadCancelled(Exception):
@@ -99,9 +155,7 @@ class ModulePanel(QWidget):
         self.result: ModuleResult | None = None
         self.start_dir = ""
         self._rects: list[pg.RectROI] = []
-        self._circle: pg.CircleROI | None = None
-        self._inner = None
-        self._center_mark = None
+        self._circles: list[_Circle] = []
         self._syncing = False
         self.setAcceptDrops(True)
 
@@ -245,9 +299,25 @@ class ModulePanel(QWidget):
         rl = QVBoxLayout(rbox)
         self.roi_count = QLabel("")
         rl.addWidget(self.roi_count)
+        self.roi_list = QListWidget()
+        self.roi_list.setObjectName("roiList")
+        self.roi_list.setMaximumHeight(110)
+        self.roi_list.setToolTip("Double-click a name to rename the ROI")
+        self.roi_list.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked
+                                      | QAbstractItemView.EditTrigger.EditKeyPressed)
+        self.roi_list.itemChanged.connect(self._roi_renamed)
+        self.roi_list.currentRowChanged.connect(self._roi_selected)
+        self.roi_list.setVisible(self.module.roi_kind is ROIKind.CIRCLES)
+        rl.addWidget(self.roi_list)
+        row = QHBoxLayout()
+        self.remove_roi_btn = QPushButton("Remove ROI")
+        self.remove_roi_btn.clicked.connect(self.remove_selected_circle)
+        self.remove_roi_btn.setVisible(self.module.roi_kind is ROIKind.CIRCLES)
         self.clear_btn = QPushButton("Clear ROIs")
         self.clear_btn.clicked.connect(self.clear_rois)
-        rl.addWidget(self.clear_btn)
+        row.addWidget(self.remove_roi_btn)
+        row.addWidget(self.clear_btn)
+        rl.addLayout(row)
         lay.addWidget(rbox)
 
         self.run_btn = QPushButton(f"Measure {self.module.title}")
@@ -277,6 +347,62 @@ class ModulePanel(QWidget):
     def _slice_changed(self, _i: int) -> None:
         if self.image is not None and self._ranges:
             self._sync_series_controls()             # the range boxes follow the displayed series
+        self.update_overlay()
+
+    # -------------------------------------------------------------- overlay
+    def overlay_text(self) -> dict[str, str]:
+        """DICOM information for the four image corners (no patient information is read or shown)."""
+        img = self.image
+        if img is None:
+            return {}
+        i = self.viewer.current_slice
+        k = img.series_of(i)
+        seg = img.segments[k]
+        acq = seg.acquisition
+
+        def num(key, fmt="g"):
+            v = img.slice_meta.get(key, [np.nan] * img.n_slices)[i] if key in ("ma", "mas", "ctdivol") else np.nan
+            if not np.isfinite(v):
+                v = acq.get(key, np.nan)
+            try:
+                return format(float(v), fmt) if np.isfinite(float(v)) else None
+            except (TypeError, ValueError):
+                return None
+
+        tl = [seg.description or "(no description)"]
+        number = acq.get("series_number")
+        head = f"Series {number}" if number else ""
+        if img.n_series > 1:
+            head += f" ({k + 1} of {img.n_series})"
+        tl += [x for x in (head.strip(), acq.get("protocol")) if x]
+        date = str(acq.get("study_date", ""))
+        if len(date) == 8 and date.isdigit():
+            tl.append(f"{date[:4]}-{date[4:6]}-{date[6:]}")
+
+        tr = [" ".join(x for x in (acq.get("manufacturer"), acq.get("model")) if x)]
+        tech = [f"{v} kV" if (v := num("kvp")) else None, f"{v} mA" if (v := num("ma")) else None,
+                f"{v} mAs" if (v := num("mas")) else None]
+        tr.append(" · ".join(x for x in tech if x))
+        if (v := num("ctdivol", ".2f")):
+            tr.append(f"CTDIvol {v} mGy")
+        extra = [f"Kernel {acq['kernel']}" if acq.get("kernel") else None,
+                 f"Pitch {v}" if (v := num("pitch")) else None]
+        tr.append(" · ".join(x for x in extra if x))
+
+        ny, nx = img.shape
+        local = i - seg.start
+        bl = [f"Slice {local + 1} / {seg.n} · z {img.positions[i]:.2f} mm"]
+        if np.isfinite(seg.slice_thickness):
+            bl.append(f"Thickness {seg.slice_thickness:g} mm")
+        fov = f" · FOV {v} mm" if (v := num("recon_diameter")) else ""
+        bl.append(f"{nx}×{ny} · pixel {img.psize[0]:.3f} mm{fov}")
+        lvl, wid = self.viewer.window()
+        br = [f"W {wid:.0f}  L {lvl:.0f}"]
+        join = lambda lines: "\n".join(x for x in lines if x)          # noqa: E731
+        return {"tl": join(tl), "tr": join(tr), "bl": join(bl), "br": join(br)}
+
+    def update_overlay(self) -> None:
+        self.viewer.set_overlay(**self.overlay_text())
 
     def _build_results(self) -> QWidget:
         w = QWidget()
@@ -349,10 +475,6 @@ class ModulePanel(QWidget):
         pen = pg.mkPen(theme.roi, width=2)
         for r in self._rects:
             r.setPen(pen)
-        if self._circle is not None:
-            self._circle.setPen(pen)
-            self._inner.setPen(self._inner_pen())
-            self._center_mark.setPen(pen)
         if self.result is not None and self.result.plot is not None:
             self._draw_plots(self.result)
         else:
@@ -461,6 +583,7 @@ class ModulePanel(QWidget):
             self.viewer.set_volume(img.volume, (lvl, wid), start)   # before the ranges: labels read the slider
             self._set_window_boxes(lvl, wid)
         self._rebuild_series_list()
+        self.update_overlay()
         self._hide_banner()
         n = img.n_slices
         what = f"{img.n_series} series, {n} slices" if img.n_series > 1 else f"{n} slice{'s' if n != 1 else ''}"
@@ -654,9 +777,11 @@ class ModulePanel(QWidget):
 
     def _window_edited(self) -> None:
         self.viewer.set_window(self.level.value(), self.width.value())
+        self.update_overlay()
 
     def _levels_from_histogram(self, lo: float, hi: float) -> None:
         self._set_window_boxes((lo + hi) / 2, hi - lo)
+        self.update_overlay()
 
     def auto_window(self) -> None:
         if self.image is not None:
@@ -687,7 +812,7 @@ class ModulePanel(QWidget):
         if self.module.roi_kind is ROIKind.RECTS:
             self.add_rect(*roi)
         else:
-            self.set_circle(*roi)
+            self.add_circle(*roi[:3])
 
     # -- rectangles
     def add_rect(self, x: int, y: int, w: int, h: int) -> pg.RectROI:
@@ -742,58 +867,116 @@ class ModulePanel(QWidget):
         finally:
             self._syncing = False
 
-    # -- circle
-    def set_circle(self, cx: float, cy: float, r: float) -> None:
-        pen = pg.mkPen(self.theme.roi, width=2)
-        if self._circle is None:
-            self._circle = pg.CircleROI((0, 0), (1, 1), pen=pen, removable=True, maxBounds=self._bounds_rect())
-            self._circle.sigRegionChanged.connect(self._update_inner)
-            self._circle.sigRemoveRequested.connect(lambda _r: self._clear_circle())
-            self._inner = pg.QtWidgets.QGraphicsEllipseItem()
-            self._inner.setPen(self._inner_pen())
-            self._center_mark = pg.ScatterPlotItem(symbol="+", size=12, pen=pen, brush=None)
-            for item in (self._circle, self._inner, self._center_mark):
-                self.viewer.add_item(item)
-        self._syncing = True
-        self._circle.setPos((cx + VIEW_OFFSET - r, cy + VIEW_OFFSET - r))
-        self._circle.setSize((2 * r, 2 * r))
-        self._syncing = False
-        self._update_inner()
-        self._update_roi_count()
+    # -- circles
+    def add_circle(self, cx: float, cy: float, r: float, name: str | None = None) -> _Circle:
+        """Add a circle ROI (a single-circle module replaces its circle) with a default name and colour."""
+        if self.module.roi_kind is ROIKind.CIRCLE and self._circles:
+            self._remove_circle_items(self._circles[0])
+        used = {c.color for c in self._circles}
+        color = next((c for c in ROI_COLORS if c not in used), ROI_COLORS[len(self._circles) % len(ROI_COLORS)])
+        if not name:
+            names = {c.name for c in self._circles}
+            name = next(f"Rod {k}" for k in range(1, 1000) if f"Rod {k}" not in names)
+        circle = _Circle(self, cx, cy, r, name, color)
+        self._circles.append(circle)
+        self._rebuild_roi_list(select=len(self._circles) - 1)
+        return circle
 
-    def _clear_circle(self) -> None:
-        if self._circle is not None:
-            for item in (self._circle, self._inner, self._center_mark):
-                self.viewer.remove_item(item)
-            self._circle = self._inner = self._center_mark = None
-            self._update_roi_count()
+    def set_circle(self, cx: float, cy: float, r: float) -> None:
+        """Move the selected (or first) circle ROI, creating one if there is none."""
+        c = self._selected_circle()
+        if c is None:
+            self.add_circle(cx, cy, r)
+        else:
+            c.move(cx, cy, r)
+
+    def circles(self) -> list[CircleROI]:
+        return [c.to_roi() for c in self._circles]
 
     def circle_geometry(self):
-        """(cx, cy, radius) in pixel coordinates, or None."""
-        if self._circle is None:
+        """(cx, cy, radius) of the selected (or first) circle ROI, or None."""
+        c = self._selected_circle()
+        return None if c is None else c.geometry()
+
+    def _selected_circle(self) -> _Circle | None:
+        if not self._circles:
             return None
-        p, s = self._circle.pos(), self._circle.size()
-        return (p.x() + s.x() / 2 - VIEW_OFFSET, p.y() + s.y() / 2 - VIEW_OFFSET, s.x() / 2)
+        k = self.roi_list.currentRow()
+        return self._circles[k] if 0 <= k < len(self._circles) else self._circles[0]
+
+    def remove_circle(self, circle: _Circle) -> None:
+        if circle in self._circles:
+            self._remove_circle_items(circle)
+            self._clear_result()                       # result columns no longer match the ROIs
+            self._rebuild_roi_list()
+
+    def remove_selected_circle(self) -> None:
+        c = self._selected_circle()
+        if c is not None:
+            self.remove_circle(c)
+
+    def _remove_circle_items(self, circle: _Circle) -> None:
+        circle.remove()
+        self._circles.remove(circle)
+
+    def _clear_circle(self) -> None:
+        for c in list(self._circles):
+            self._remove_circle_items(c)
+        self._rebuild_roi_list()
+
+    def _rebuild_roi_list(self, select: int | None = None) -> None:
+        lst = self.roi_list
+        lst.blockSignals(True)
+        lst.clear()
+        for c in self._circles:
+            item = QListWidgetItem(c.name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
+            item.setForeground(pg.mkColor(c.color))
+            lst.addItem(item)
+        if self._circles:
+            lst.setCurrentRow(len(self._circles) - 1 if select is None else select)
+        lst.blockSignals(False)
+        self._roi_selected(lst.currentRow())
+        self._update_roi_count()
+
+    def _roi_renamed(self, item: QListWidgetItem) -> None:
+        k = self.roi_list.row(item)
+        name = item.text().strip()
+        if not name:                                   # keep the old name rather than an empty one
+            self.roi_list.blockSignals(True)
+            item.setText(self._circles[k].name)
+            self.roi_list.blockSignals(False)
+            return
+        self._circles[k].set_name(name)
+        if self.result is not None:                    # table, legend and export use the new name
+            for g in self.result.groups:
+                if g.roi_index == k:
+                    g.name = name
+            if isinstance(self.result.rois, list) and k < len(self.result.rois):
+                r = self.result.rois[k]
+                if isinstance(r, CircleROI):
+                    self.result.rois[k] = CircleROI(r.cx, r.cy, r.r, name)
+            self._render_result(self.result)
+
+    def rename_circle(self, k: int, name: str) -> None:
+        self.roi_list.item(k).setText(name)
+
+    def _roi_selected(self, k: int) -> None:
+        for j, c in enumerate(self._circles):
+            c.set_selected(j == k and len(self._circles) > 1)
+        self.remove_roi_btn.setEnabled(0 <= k < len(self._circles))
 
     def _update_inner(self) -> None:
-        g = self.circle_geometry()
-        if g is None:
-            return
-        cx, cy, r = g
-        vals = self.form.values()
-        if "rod_diameter" in vals and vals.get("pixel_size", 0) > 0:
-            ri = vals["rod_diameter"] / 2 / vals["pixel_size"]      # nominal rod edge
-        else:
-            ri = r * float(vals.get("inner_ratio", 0.5))
-        vx, vy = cx + VIEW_OFFSET, cy + VIEW_OFFSET
-        self._inner.setRect(QRectF(vx - ri, vy - ri, 2 * ri, 2 * ri))
-        self._center_mark.setData([vx], [vy])
+        for c in self._circles:
+            c.update()
 
     # -- common
     def rois(self):
         if self.module.roi_kind is ROIKind.RECTS:
             return [(int(round(r.pos().x())), int(round(r.pos().y())),
                      int(round(r.size().x())), int(round(r.size().y()))) for r in self._rects]
+        if self.module.roi_kind is ROIKind.CIRCLES:
+            return self.circles()
         return self.circle_geometry()
 
     def clear_rois(self) -> None:
@@ -806,9 +989,12 @@ class ModulePanel(QWidget):
         if self.module.roi_kind is ROIKind.RECTS:
             n = len(self._rects)
             self.roi_count.setText(f"{n} ROI{'s' if n != 1 else ''} placed")
+        elif self.module.roi_kind is ROIKind.CIRCLES:
+            n = len(self._circles)
+            self.roi_count.setText(f"{n} ROI{'s' if n != 1 else ''} placed" if n else "No ROIs yet")
         else:
-            self.roi_count.setText("ROI circle placed" if self._circle is not None else "No ROI circle yet")
-        self.clear_btn.setEnabled(bool(self._rects) or self._circle is not None)
+            self.roi_count.setText("ROI circle placed" if self._circles else "No ROI circle yet")
+        self.clear_btn.setEnabled(bool(self._rects) or bool(self._circles))
 
     def _param_changed(self, name: str) -> None:
         if name == "roi_size" and self._rects:
@@ -845,7 +1031,10 @@ class ModulePanel(QWidget):
 
     def _clear_result(self) -> None:
         self.result = None
+        self.table.clearSpans()
         self.table.setRowCount(0)
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["Quantity", "Value", "Unit"])
         self.plot_item.clear()
         self.plot_item.legend.clear()
         self.plot_item.setTitle("No measurement yet", color=self.theme.plot_fg)
@@ -854,25 +1043,79 @@ class ModulePanel(QWidget):
         self.plot_tabs.setCurrentIndex(0)
 
     def _show_result(self, result: ModuleResult) -> None:
-        self.table.setRowCount(len(result.values))
-        for i, v in enumerate(result.values):
-            for j, text in enumerate((v.label, v.text(), v.unit)):
-                item = QTableWidgetItem(text)
-                if j == 1:
-                    item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                self.table.setItem(i, j, item)
-        self.table.resizeRowsToContents()
-        if result.plot is not None:
-            self._draw_plots(result)
-        if result.rois is not None and self.module.roi_kind is ROIKind.CIRCLE:
-            # the ROI moves to the centre found on the displayed slice (or the mean centre)
-            roi = (result.slice_rois or {}).get(self.viewer.current_slice, result.rois)
-            self.set_circle(*roi)
+        self._render_result(result)
+        if result.rois is not None and self.module.roi_kind in (ROIKind.CIRCLE, ROIKind.CIRCLES):
+            # ROIs move to the centres found on the displayed slice (or the mean centres)
+            rois = (result.slice_rois or {}).get(self.viewer.current_slice, result.rois)
+            if self.module.roi_kind is ROIKind.CIRCLE:
+                rois = [rois]
+            for c, roi in zip(self._circles, rois):
+                cx, cy, r = (roi.cx, roi.cy, roi.r) if isinstance(roi, CircleROI) else roi[:3]
+                c.move(cx, cy, r)
         if result.warnings:
             self._show_banner("; ".join(result.warnings), "warning")
         else:
             self._hide_banner()
         self.message.emit(f"{self.module.title} measured")
+
+    def _group_name(self, roi_index: int, fallback: str) -> str:
+        return self._circles[roi_index].name if 0 <= roi_index < len(self._circles) else fallback
+
+    def _group_color(self, roi_index: int) -> str:
+        if 0 <= roi_index < len(self._circles):
+            return self._circles[roi_index].color
+        return ROI_COLORS[roi_index % len(ROI_COLORS)]
+
+    def _table_rows(self, result: ModuleResult):
+        """(header, rows) where each row is (label, [texts...], unit, shared)."""
+        if not result.groups:
+            return ["Quantity", "Value", "Unit"], [(v.label, [v.text()], v.unit, False) for v in result.values]
+        names = [self._group_name(g.roi_index, g.name) for g in result.groups]
+        labels: list[str] = []
+        units: dict[str, str] = {}
+        for g in result.groups:
+            for v in g.values:
+                if v.label not in units:
+                    labels.append(v.label)
+                    units[v.label] = v.unit
+        rows = []
+        for label in labels:
+            texts = [next((v.text() for v in g.values if v.label == label), "") for g in result.groups]
+            rows.append((label, texts, units[label], False))
+        rows += [(v.label, [v.text()], v.unit, True) for v in result.values]
+        return ["Quantity", *names, "Unit"], rows
+
+    def _render_result(self, result: ModuleResult) -> None:
+        header, rows = self._table_rows(result)
+        ncols = len(header)
+        t = self.table
+        t.clearSpans()
+        t.setColumnCount(ncols)
+        t.setHorizontalHeaderLabels(header)
+        for j, g in enumerate(result.groups, 1):
+            t.horizontalHeaderItem(j).setForeground(pg.mkColor(self._group_color(g.roi_index)))
+        hh = t.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        mode = QHeaderView.ResizeMode.Stretch if ncols == 3 else QHeaderView.ResizeMode.ResizeToContents
+        for j in range(1, ncols - 1):
+            hh.setSectionResizeMode(j, mode)                 # several ROIs: each column fits its name
+        hh.setSectionResizeMode(ncols - 1, QHeaderView.ResizeMode.ResizeToContents)
+        hh.setStretchLastSection(ncols > 3)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if ncols > 3
+                                       else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        t.setRowCount(len(rows))
+        for i, (label, texts, unit, shared) in enumerate(rows):
+            t.setItem(i, 0, QTableWidgetItem(label))
+            for j, text in enumerate(texts, 1):
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                t.setItem(i, j, item)
+            if shared and ncols > 3:
+                t.setSpan(i, 1, 1, ncols - 2)          # a shared value spans the ROI columns
+            t.setItem(i, ncols - 1, QTableWidgetItem(unit))
+        t.resizeRowsToContents()
+        if result.plot is not None:
+            self._draw_plots(result)
 
     def _draw_plots(self, result: ModuleResult) -> None:
         """Main plot in the first tab, extra plots (e.g. ESF, LSF) in further tabs."""
@@ -902,14 +1145,20 @@ class ModulePanel(QWidget):
         k = 0
         ymax = 0.0
         for s in plot.series:
-            color = th.accents[k % len(th.accents)]
-            k += 1
+            label = s.label
+            if s.group is not None:
+                color = self._group_color(s.group)
+                if label is not None:
+                    label = self._group_name(s.group, label)
+            else:
+                color = th.accents[k % len(th.accents)]
+                k += 1
             x, y = np.asarray(s.x, float), np.asarray(s.y, float)
             ymax = max(ymax, float(np.nanmax(y)))
             if s.kind == "points":
-                pi.plot(x, y, pen=None, symbol="o", symbolSize=9, symbolBrush=color, symbolPen=None, name=s.label)
+                pi.plot(x, y, pen=None, symbol="o", symbolSize=9, symbolBrush=color, symbolPen=None, name=label)
             else:
-                pi.plot(x, y, pen=pg.mkPen(color, width=2.5), name=s.label)
+                pi.plot(x, y, pen=pg.mkPen(color, width=2.5), name=label)
         for m in plot.markers:
             color = th.accents[k % len(th.accents)] if m.label else th.muted
             pen = pg.mkPen(color, width=1.4, style=_STYLES.get(m.style, Qt.PenStyle.DashLine))
@@ -944,7 +1193,10 @@ class ModulePanel(QWidget):
     def copy_values(self) -> None:
         if self.result is None:
             return
-        text = "\n".join(f"{v.label}\t{v.text()}\t{v.unit}" for v in self.result.values)
+        header, rows = self._table_rows(self.result)
+        lines = ["\t".join(header)] if self.result.groups else []
+        lines += ["\t".join([label, *texts, unit]) for label, texts, unit, _ in rows]
+        text = "\n".join(lines)
         QApplication.clipboard().setText(text)
         self.message.emit("Values copied to the clipboard")
 
@@ -959,11 +1211,11 @@ class ModulePanel(QWidget):
 
     def export_to(self, path: str) -> bool:
         try:
-            self.module.export(self.result, path)
+            written = self.module.export(self.result, path) or [path]
         except Exception as exc:                            # noqa: BLE001
             self._show_banner(f"Export failed: {exc}", "error")
             return False
-        self.message.emit(f"Saved {path}")
+        self.message.emit("Saved " + ", ".join(written))
         return True
 
 
