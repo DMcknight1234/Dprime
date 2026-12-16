@@ -49,6 +49,9 @@ class MainWindow(QMainWindow):
         file = mb.addMenu("&File")
         self._act(file, "&Open images…", QKeySequence.StandardKey.Open, lambda: self.current_panel().choose_files())
         self._act(file, "Open &folder…", "Ctrl+Shift+O", lambda: self.current_panel().choose_folder())
+        self._act(file, "&Add images (another series)…", "Ctrl+Shift+A",
+                  lambda: self.current_panel().choose_files_to_add())
+        self._act(file, "Add f&older (another series)…", None, lambda: self.current_panel().choose_folder_to_add())
         self._act(file, "&Export results…", "Ctrl+E", lambda: self.current_panel().export())
         file.addSeparator()
         self._act(file, "&Quit", QKeySequence.StandardKey.Quit, self.close)

@@ -92,6 +92,7 @@ class ModuleResult:
     warnings: list[str] = field(default_factory=list)
     extra_plots: list[Plot] = field(default_factory=list)    # shown as further tabs (e.g. ESF, LSF)
     rois: Any = None              # ROI geometry the module wants shown after the run (e.g. refined centre)
+    slice_rois: dict | None = None    # optional per-slice ROI geometry {global slice index: roi}
     data: Any = None              # native result object (NPS, TTF, ...), used for export
 
     def to_dict(self) -> dict:
@@ -120,12 +121,12 @@ class AnalysisModule(ABC):
         """ROI geometry for a user action at pixel coordinates (x, y), or ``None`` if it cannot be placed."""
 
     @abstractmethod
-    def run(self, image: LoadedImage, rois, params: BaseModel,
-            slices: tuple[int, int] | None = None) -> ModuleResult:
-        """Run the analysis on the inclusive, 0-based slice range ``slices`` (``None`` = all slices).
+    def run(self, image: LoadedImage, rois, params: BaseModel, slices=None) -> ModuleResult:
+        """Run the analysis on the selected slices.
 
-        The same 2-D ROIs apply to every slice. Raise ``ValueError`` with a user-readable message for
-        invalid input.
+        ``slices`` is ``None`` (all), an inclusive 0-based ``(first, last)`` tuple, or a list of slice
+        indices (which may span several series; see :meth:`LoadedImage.resolve`). The same 2-D ROIs
+        apply to every slice. Raise ``ValueError`` with a user-readable message for invalid input.
         """
 
     def export(self, result: ModuleResult, path: str | Path) -> None:
@@ -135,13 +136,41 @@ class AnalysisModule(ABC):
         (result.data.save if str(path).lower().endswith(".npz") else result.data.to_csv)(path)
 
 
-def slice_values(image: LoadedImage, first: int, last: int) -> list[Value]:
-    """Standard table rows describing which slices a measurement used."""
-    n = last - first + 1
-    out = [Value("Slices used", f"{n} ({first + 1}–{last + 1} of {image.n_slices})")]
-    if image.n_slices > 1 and np.all(np.isfinite(image.positions)):
-        z0, z1 = image.positions[first], image.positions[last]
-        out.append(Value("z range", f"{z0:.2f} to {z1:.2f}", "mm"))
-    if np.isfinite(image.slice_thickness):
-        out.append(Value("Slice thickness", image.slice_thickness, "mm", ".2f"))
+def slice_values(image: LoadedImage, idx) -> list[Value]:
+    """Standard table rows describing which slices (of which series) a measurement used."""
+    idx = np.asarray(idx)
+    labels = image.series_labels()[idx]
+    used = [k for k in range(image.n_series) if np.any(labels == k)]
+    out = [Value("Slices used", f"{idx.size} (from {len(used)} series)" if image.n_series > 1
+                 else _range_text(idx - image.segments[0].start, image.segments[0].n))]
+    for k in used:
+        seg = image.segments[k]
+        sel = idx[labels == k]
+        local = sel - seg.start
+        z = image.positions[sel]
+        ztext = f" · z {z.min():.2f} to {z.max():.2f} mm" if seg.n > 1 and np.all(np.isfinite(z)) else ""
+        if image.n_series > 1:
+            out.append(Value(f"Series {k + 1}: {seg.description or seg.uid}",
+                             _range_text(local, seg.n) + ztext))
+        elif ztext:
+            out.append(Value("z range", f"{z.min():.2f} to {z.max():.2f}", "mm"))
+    thick = {round(s.slice_thickness, 3) for k, s in enumerate(image.segments)
+             if k in used and np.isfinite(s.slice_thickness)}
+    if len(thick) == 1:
+        out.append(Value("Slice thickness", thick.pop(), "mm", ".2f"))
+    elif thick:
+        out.append(Value("Slice thickness", ", ".join(f"{t:g}" for t in sorted(thick)), "mm"))
     return out
+
+
+def _range_text(local: np.ndarray, n: int) -> str:
+    """'8 (1–8 of 8)' for a contiguous run, else '5 of 8 (1–3, 6–7)'."""
+    local = np.sort(local)
+    runs, begin = [], local[0]
+    for a, b in zip(local[:-1], local[1:]):
+        if b != a + 1:
+            runs.append((begin, a))
+            begin = b
+    runs.append((begin, local[-1]))
+    parts = ", ".join(f"{a + 1}–{b + 1}" if b > a else f"{a + 1}" for a, b in runs)
+    return f"{local.size} ({parts} of {n})" if len(runs) == 1 else f"{local.size} of {n} ({parts})"

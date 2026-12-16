@@ -5,36 +5,48 @@ import argparse
 import json
 import sys
 
-from . import (NPS, TTF, Detectability, TaskFunction, load_ct_series, measure_nps,
-               measure_ttf)
+import numpy as np
+
+from . import NPS, TTF, Detectability, TaskFunction, load_image, measure_nps, measure_ttf
 
 
 def _floats(s: str) -> list[float]:
     return [float(v) for v in s.split(",")]
 
 
-def _slice_range(ct, spec: str | None):
-    if spec is None:
-        return ct.volume, (0, len(ct.volume) - 1)
-    a, b = _floats(spec)
-    return ct.slice_range(a, b)
+def _load(a):
+    """Load every folder (each one series, e.g. repeat scans) into one stack; select slices by z range."""
+    img = load_image(a.dicom_dir[0], a.series_uid)
+    for d in a.dicom_dir[1:]:
+        img, warnings = img.append(load_image(d))
+        for w in warnings:
+            print(f"warning: {w}", file=sys.stderr)
+    idx = np.arange(img.n_slices)
+    if a.z_range is not None:
+        lo, hi = sorted(_floats(a.z_range))
+        idx = idx[(img.positions >= lo) & (img.positions <= hi)]
+        if idx.size == 0:
+            raise SystemExit(f"no slices with z in [{lo}, {hi}] mm")
+    return img, idx
 
 
 def _cmd_nps(a) -> None:
-    ct = load_ct_series(a.dicom_dir, a.series_uid)
-    vol, rng = _slice_range(ct, a.z_range)
-    nps = measure_nps(vol, [_floats(r) for r in a.roi], ct.psize,
-                      slice_thickness=ct.slice_thickness, series_uid=ct.series_uid, slices=rng)
+    img, idx = _load(a)
+    nps = measure_nps(img.volume[idx], [_floats(r) for r in a.roi], img.psize,
+                      slice_thickness=img.slice_thickness, series_uid=img.series_uid,
+                      slices=tuple(int(i) for i in idx))
     nps.save(a.out)
-    print(json.dumps({"noise_HU": nps.noise, "fpeak": nps.fpeak, "fav": nps.fav, "out": a.out}))
+    print(json.dumps({"noise_HU": nps.noise, "fpeak": nps.fpeak, "fav": nps.fav,
+                      "roi_samples": nps.stats["n_rois"], "out": a.out}))
 
 
 def _cmd_ttf(a) -> None:
-    ct = load_ct_series(a.dicom_dir, a.series_uid)
-    vol, rng = _slice_range(ct, a.z_range)
+    img, idx = _load(a)
     roi = a.roi_radius if a.roi_radius is not None else a.rod_diameter      # Chen et al.: ROI radius = diameter
-    ttf = measure_ttf(vol, _floats(a.center), roi, a.rod_diameter, ct.psize[0], center_mode=a.center_mode,
-                      slice_thickness=ct.slice_thickness, series_uid=ct.series_uid, slices=rng)
+    ttf = measure_ttf(img.volume[idx], _floats(a.center), roi, a.rod_diameter, img.psize[0],
+                      center_mode=a.center_mode, groups=img.series_labels()[idx],
+                      slice_thickness=img.slice_thickness, series_uid=img.series_uid,
+                      slices=tuple(int(i) for i in idx))
     ttf.save(a.out)
     print(json.dumps({"contrast_HU": ttf.contrast, "f10": ttf.f10, "f50": ttf.f50, "out": a.out}))
 
@@ -51,9 +63,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp):
-        sp.add_argument("dicom_dir")
-        sp.add_argument("--series-uid")
-        sp.add_argument("--z-range", help="z_start,z_stop in mm (default: all slices)")
+        sp.add_argument("dicom_dir", nargs="+",
+                        help="folder of DICOM images; give several (e.g. repeat scans) to pool their slices")
+        sp.add_argument("--series-uid", help="series to use from the first folder, if it holds several")
+        sp.add_argument("--z-range", help="z_start,z_stop in mm, applied to every folder (default: all slices); write --z-range=-5,5 "
+                                                       "when it starts with a minus sign")
         sp.add_argument("--out", required=True, help="output .npz file")
 
     sp = sub.add_parser("nps", help="measure the NPS from square ROIs")

@@ -135,12 +135,14 @@ def test_nps_module(demo):
     vals = {v.label: v for v in res.values}
     assert vals["Noise (pixel SD)"].value == pytest.approx(demo["truth"]["nps_noise_HU"], rel=0.05)
     assert vals["Number of ROIs"].value == 3
-    assert vals["ROI samples (ROIs × slices)"].value == 3 * 8              # all slices by default
+    assert vals["ROI samples (ROIs × slices)"].value == "24 (TG-233 target: 100)"   # all slices by default
     assert vals["Slices used"].value == "8 (1–8 of 8)" and vals["z range"].value == "-8.75 to 8.75"
     one = m.run(img, [m.new_roi(img, p, 120, 120)], p, (2, 2))
     v1 = {v.label: v for v in one.values}
-    assert v1["ROI samples (ROIs × slices)"].value == 1 and v1["Slices used"].value == "1 (3–3 of 8)"
-    assert one.data.slices == (2, 2)
+    assert v1["ROI samples (ROIs × slices)"].value == "1 (TG-233 target: 100)"
+    assert v1["Slices used"].value == "1 (3 of 8)" and one.data.slices == (2,)
+    two = m.run(img, [m.new_roi(img, p, 120, 120)], p, [0, 1, 2, 6])         # an explicit index list
+    assert {v.label: v for v in two.values}["Slices used"].value == "4 of 8 (1–3, 7)"
     with pytest.raises(ValueError, match="outside"):
         m.run(img, [m.new_roi(img, p, 120, 120)], p, (0, 8))
     assert res.plot.markers[0].label.startswith("fpeak")
@@ -226,3 +228,97 @@ def test_module_export(demo, tmp_path):
     assert (tmp_path / "n.csv").read_text().startswith("f,NPS")
     with pytest.raises(ValueError):
         m.export(ModuleResult(values=[]), tmp_path / "x.csv")
+
+
+
+# ------------------------------------------------------------------ several series
+def _series(tmp_path, name, n=3, size=32, psize=1.0, value=0.0, thickness=1.0, **extra):
+    from imquest.demo import write_dicom_slice
+    from pydicom.uid import generate_uid
+    d = tmp_path / name
+    d.mkdir()
+    uid = generate_uid()
+    for i in range(n):
+        write_dicom_slice(d / f"{i}.dcm", np.full((size, size), value + i), psize, series_uid=uid, z=float(i),
+                          description=name, thickness=thickness, extra=extra)
+    return d
+
+
+def test_append_series_and_remove(tmp_path):
+    a = load_image(str(_series(tmp_path, "a", ConvolutionKernel="B30f", KVP=120, Exposure=100)))
+    b = load_image(str(_series(tmp_path, "b", n=2, value=100, ConvolutionKernel="B30f", KVP=120, Exposure=100)))
+    ab, warnings = a.append(b)
+    assert warnings == [] and ab.n_series == 2 and ab.n_slices == 5
+    assert [(s.start, s.n) for s in ab.segments] == [(0, 3), (3, 2)]
+    assert ab.series_labels().tolist() == [0, 0, 0, 1, 1] and ab.series_of(4) == 1
+    assert ab.segments[0].acquisition["kernel"] == "B30f" and ab.segments[0].acquisition["kvp"] == 120
+    assert ab.slice(3)[0, 0] == pytest.approx(100.0)
+    assert ab.resolve([4, 0, 0]).tolist() == [0, 4] and ab.resolve((1, 3)).tolist() == [1, 2, 3]
+    with pytest.raises(ValueError, match="outside"):
+        ab.resolve([5])
+    with pytest.raises(ValueError, match="already loaded"):
+        ab.append(b)
+    only_b = ab.without_series(0)
+    assert only_b.n_slices == 2 and only_b.segments[0].start == 0 and only_b.slice(0)[0, 0] == pytest.approx(100)
+    with pytest.raises(ValueError, match="only series"):
+        only_b.without_series(0)
+
+
+def test_append_rejects_incompatible_and_warns_on_differences(tmp_path):
+    a = load_image(str(_series(tmp_path, "a", ConvolutionKernel="B30f", Exposure=100)))
+    with pytest.raises(ValueError, match="image sizes"):
+        a.append(load_image(str(_series(tmp_path, "small", size=16))))
+    with pytest.raises(ValueError, match="pixel sizes"):
+        a.append(load_image(str(_series(tmp_path, "coarse", psize=1.5))))
+    other = load_image(str(_series(tmp_path, "c", thickness=2.0, ConvolutionKernel="B70f", Exposure=200)))
+    _, warnings = a.append(other)
+    text = " ".join(warnings)
+    assert "reconstruction kernel" in text and "slice thickness" in text and "exposures" in text
+
+
+def test_load_several_series_at_once(tmp_path):
+    from imquest.io import scan_series
+    root = tmp_path / "both"
+    root.mkdir()
+    _series(root, "a")
+    _series(root, "b", n=2)
+    uids = [s.uid for s in scan_series(root)]
+    img = load_image(str(root), uids)
+    assert img.n_series == 2 and img.n_slices == 5
+
+
+def test_slice_values_for_several_series(tmp_path):
+    from imquest.modules.base import slice_values
+    a = load_image(str(_series(tmp_path, "a", n=4)))
+    ab, _ = a.append(load_image(str(_series(tmp_path, "b", n=3))))
+    rows = {v.label: v.text() for v in slice_values(ab, [1, 2, 4, 5, 6])}
+    assert rows["Slices used"] == "5 (from 2 series)"
+    assert rows["Series 1: a"].startswith("2 (2–3 of 4)") and rows["Series 2: b"].startswith("3 (1–3 of 3)")
+    rows = {v.label: v.text() for v in slice_values(ab, [4])}
+    assert rows["Slices used"] == "1 (from 1 series)" and "Series 1: a" not in rows
+
+
+def test_pooling_repeat_scans(demo):
+    """Repeat scans pool in NPS and TTF; the TTF finds the rod again after the phantom was moved."""
+    nps_m, ttf_m = get("nps"), get("ttf")
+    n, _ = load_image(str(demo["nps"])).append(load_image(str(demo["nps_repeat"])))
+    p = nps_m.default_params(n)
+    rois = [nps_m.new_roi(n, p, x, y) for x, y in ((120, 120), (380, 120), (120, 380), (380, 380))]
+    res = nps_m.run(n, rois, p)
+    assert res.data.stats["n_rois"] == 4 * 16
+    assert res.data.noise == pytest.approx(demo["truth"]["nps_noise_HU"], rel=0.03)
+    assert nps_m.run(n, rois, p, list(range(8, 16))).data.stats["n_rois"] == 32       # repeat scan only
+
+    t, _ = load_image(str(demo["ttf"])).append(load_image(str(demo["ttf_repeat"])))
+    p = ttf_m.default_params(t)
+    res = ttf_m.run(t, ttf_m.new_roi(t, p, 258, 249), p)
+    st, truth = res.data.stats, demo["truth"]
+    centres = np.array(st["centers"])
+    assert centres[:8] == pytest.approx(np.tile(truth["rod_center_px"], (8, 1)), abs=0.1)
+    assert centres[8:] == pytest.approx(np.tile(truth["rod_center_px_repeat"], (8, 1)), abs=0.1)
+    assert st["center_jitter_px"] < 0.1 and res.warnings == []          # variation measured within each scan
+    assert res.data.f50 == pytest.approx(truth["f50_expected"], rel=0.03)
+    assert res.slice_rois[12][:2] == pytest.approx(truth["rod_center_px_repeat"], abs=0.1)
+    mean = ttf_m.run(t, ttf_m.new_roi(t, p, 258, 249), p.model_copy(update={"center_mode": "mean"}))
+    assert len({tuple(np.round(c, 6)) for c in mean.data.stats["centers"]}) == 2     # one centre per series
+    assert mean.data.f50 == pytest.approx(truth["f50_expected"], rel=0.03)

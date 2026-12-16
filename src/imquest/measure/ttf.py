@@ -58,9 +58,12 @@ def find_rod_center(image: np.ndarray, guess, diameter: float, psize: float, *, 
     """Rod centre (x, y) in pixel coordinates (pixel centres at integers).
 
     Maximises the cross-correlation between the image and an idealised disk of ``diameter`` (mm):
-    first on the pixel grid within ``search`` mm of ``guess`` (default: half the rod radius, at least
-    3 pixels), then on a grid upsampled ``upsample`` times around that peak, refined further with a
+    first on the pixel grid within ``search`` mm of ``guess`` (default: a quarter of the rod radius, at
+    least 3 pixels), then on a grid upsampled ``upsample`` times around that peak, refined further with a
     parabola fit. The sign of the rod contrast is detected, so dark rods (air) work too.
+
+    Raises ``ValueError`` if the best match lies on the edge of the search region, i.e. the rod is not
+    within ``search`` of ``guess``.
     """
     img = np.asarray(image, dtype=float)
     ny, nx = img.shape
@@ -70,25 +73,24 @@ def find_rod_center(image: np.ndarray, guess, diameter: float, psize: float, *, 
     gx, gy = float(guess[0]), float(guess[1])
     s_px = max(3.0, 0.25 * r_px) if search is None else max(1.0, search / psize)
 
-    # contrast sign: inside half-radius vs an annulus just outside the rod
-    yy, xx = np.mgrid[0:ny, 0:nx]
-    d = np.hypot(xx - gx, yy - gy)
-    inner, ring = img[d <= 0.5 * r_px], img[(d >= 1.2 * r_px) & (d <= 1.5 * r_px)]
-    if inner.size == 0 or ring.size == 0:
-        raise ValueError("the rod is too close to the image edge")
-    sign = 1.0 if inner.mean() >= ring.mean() else -1.0
-
     # 1) whole-pixel cross-correlation
-    half = int(np.ceil(r_px + s_px)) + 2
+    half = int(np.ceil(r_px + s_px)) + 5          # room to test a 2-px margin beyond the search radius
     x0, x1 = int(round(gx)) - half, int(round(gx)) + half + 1
     y0, y1 = int(round(gy)) - half, int(round(gy)) + half + 1
     if x0 < 0 or y0 < 0 or x1 > nx or y1 > ny:
         raise ValueError("the rod and its search region must lie inside the image")
     sub = img[y0:y1, x0:x1]
-    score = sign * fftconvolve(sub - sub.mean(), disk_kernel(r_px)[::-1, ::-1], mode="same")
+    raw = fftconvolve(sub - sub.mean(), disk_kernel(r_px)[::-1, ::-1], mode="same")
     sy, sx = np.mgrid[y0:y1, x0:x1]
-    score[np.hypot(sx - gx, sy - gy) > s_px] = -np.inf
+    dist = np.hypot(sx - gx, sy - gy)
+    near = dist <= s_px + 2
+    # polarity: a bright rod gives a strong positive peak, a dark (air) rod a strong negative one
+    sign = 1.0 if raw[near].max() >= -raw[near].min() else -1.0
+    score = sign * raw
+    score[~near] = -np.inf
     iy, ix = np.unravel_index(np.argmax(score), score.shape)
+    if dist[iy, ix] > s_px:                      # a better match lies beyond the search region
+        raise ValueError(f"the rod was not found within {s_px * psize:.1f} mm of the expected centre")
     cx, cy = float(x0 + ix), float(y0 + iy)
 
     # 2) sub-pixel: correlate on an upsampled grid within +-1.5 px of the whole-pixel peak
@@ -134,7 +136,7 @@ def _ttf_from_lsf(lsf, pos, f) -> np.ndarray:
 
 # ------------------------------------------------------------------ main entry
 def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: float, psize: float, *,
-                upsample: int = 10, center_mode: CenterMode = "per slice", bin_fraction: float = 0.1,
+                upsample: int = 10, center_mode: CenterMode = "per slice", groups=None, bin_fraction: float = 0.1,
                 smooth: bool = True, monotonic_tolerance: float = 0.0, hann: bool = True,
                 hann_half_width: float | None = None, f_max: float | None = None,
                 slice_thickness: float = np.nan, series_uid: str | None = None,
@@ -151,7 +153,12 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     psize : pixel size in mm
     upsample : upsampling factor of the sub-pixel centre search
     center_mode : ``"per slice"`` (each slice's own centre), ``"linear fit"`` (centres fitted by a
-        straight line through the slices - steadier at low CNR, follows a tilted rod) or ``"mean"``
+        straight line through the slices of each group - steadier at low CNR, follows a tilted rod) or
+        ``"mean"`` (one centre per group)
+    groups : group label of every slice (e.g. which series it came from); slices of different groups may
+        have the rod in different places (a phantom repositioned between scans). Each group's first slice
+        is searched within one rod radius of ``center``; later slices start from the previous one.
+        Default: all slices form one group.
     bin_fraction : ESF bin width as a fraction of the pixel size
     smooth, monotonic_tolerance : edge-preserving ESF smoothing and its tolerance (fraction of contrast)
     hann, hann_half_width : Hann window on the LSF and its half-width in mm (default: the largest
@@ -168,22 +175,40 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     if not 0 < bin_fraction <= 1:
         raise ValueError("the ESF bin width must be between 0 and 1 pixel")
 
-    # 1) centre of every slice (each search starts from the previous slice's centre)
+    if center_mode not in ("per slice", "linear fit", "mean"):
+        raise ValueError(f"unknown centre mode {center_mode!r}")
+    groups = np.zeros(n_sl, int) if groups is None else np.asarray(groups)
+    if groups.shape != (n_sl,):
+        raise ValueError("groups must give one label per slice")
+
+    # 1) centre of every slice: each group's first slice is searched widely around the given centre,
+    #    later slices start from the previous slice's centre
     centers = []
-    guess = tuple(map(float, center))
-    for sl in stack:
-        c = find_rod_center(sl, guess, rod_diameter, psize, upsample=upsample)
+    start = tuple(map(float, center))
+    for i, sl in enumerate(stack):
+        new_group = i == 0 or groups[i] != groups[i - 1]
+        guess = start if new_group else tuple(centers[-1])
+        try:
+            try:
+                c = find_rod_center(sl, guess, rod_diameter, psize, upsample=upsample,
+                                    search=rod_r if new_group else None)
+            except ValueError:
+                if new_group:
+                    raise
+                c = find_rod_center(sl, guess, rod_diameter, psize, upsample=upsample, search=rod_r)
+        except ValueError as exc:
+            raise ValueError(f"slice {i + 1} of {n_sl}: {exc}. Check the rod diameter and that the ROI is "
+                             "centred on the rod") from exc
         centers.append(c)
-        guess = c
     centers = np.array(centers)
     raw_centers = centers.copy()
-    if n_sl > 1 and center_mode == "linear fit":
-        k = np.arange(n_sl)
-        centers = np.column_stack([np.polyval(np.polyfit(k, centers[:, j], 1), k) for j in (0, 1)])
-    elif center_mode == "mean":
-        centers = np.repeat(centers.mean(axis=0, keepdims=True), n_sl, axis=0)
-    elif center_mode not in ("per slice", "linear fit"):
-        raise ValueError(f"unknown centre mode {center_mode!r}")
+    for g in np.unique(groups):
+        m = groups == g
+        if center_mode == "linear fit" and m.sum() > 1:
+            k = np.nonzero(m)[0]
+            centers[m] = np.column_stack([np.polyval(np.polyfit(k, raw_centers[m, j], 1), k) for j in (0, 1)])
+        elif center_mode == "mean":
+            centers[m] = raw_centers[m].mean(axis=0)
 
     # 2) radial distance of every pixel from its own slice's centre; pool all slices
     yy, xx = np.mgrid[0:ny, 0:nx]
@@ -251,13 +276,18 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     else:
         edge_r = float(grid[peak])
 
-    jitter = float(np.sqrt(np.mean(np.sum((raw_centers - raw_centers.mean(0)) ** 2, axis=1)))) \
-        if n_sl > 1 else 0.0
+    # centre variation within each group (RMS distance from the group's mean centre)
+    dev = np.zeros(n_sl)
+    for g in np.unique(groups):
+        m = groups == g
+        dev[m] = np.sum((raw_centers[m] - raw_centers[m].mean(0)) ** 2, axis=1)
+    jitter = float(np.sqrt(dev.mean())) if n_sl > len(np.unique(groups)) else 0.0
     cnr = contrast / noise if noise > 0 else np.inf
     stats = {
         "f10": _crossing(f, ttf, 0.1), "f50": _crossing(f, ttf, 0.5), "noise": noise,
         "n_slices": n_sl, "center": (float(centers[:, 0].mean()), float(centers[:, 1].mean())),
         "centers": centers.tolist(), "centers_measured": raw_centers.tolist(), "center_jitter_px": jitter,
+        "groups": groups.tolist(),
         "edge_radius": edge_r, "lsf_peak_radius": float(grid[peak]), "cnr": float(cnr), "cnr_effective": float(cnr * np.sqrt(n_sl)),
         "slices_for_cnr15": int(np.ceil((CNR_TARGET / cnr) ** 2)) if cnr > 0 else None,
         "hann_half_width_mm": float(half * dr),
@@ -268,6 +298,7 @@ def measure_ttf(images: np.ndarray, center, roi_radius: float, rod_diameter: flo
     return TTF(f=f, ttf=ttf, contrast=contrast, psize=float(psize), slice_thickness=slice_thickness,
                kind="XY", slices=slices, series_uid=series_uid, stats=stats,
                settings={"roi_radius": roi_radius, "rod_diameter": rod_diameter, "upsample": upsample,
-                         "center_mode": center_mode, "bin_fraction": bin_fraction, "smooth": smooth,
+                         "center_mode": center_mode, "n_groups": int(len(np.unique(groups))),
+                         "bin_fraction": bin_fraction, "smooth": smooth,
                          "monotonic_tolerance": monotonic_tolerance, "hann": hann,
                          "hann_half_width": hann_half_width})

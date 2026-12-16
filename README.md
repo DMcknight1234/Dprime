@@ -24,11 +24,17 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
 * **Open** images: *Open images…* (one file loads the rest of its series from the same folder; several
   files load just those), *Open folder…*, or drag files/folders onto the window. If a folder holds several
   series you are asked which one to load. Large series show a cancellable progress dialog.
-* **Slices**: the slider under the image (or `PgUp`/`PgDown`) scrolls through the series. *Slices to
-  measure* sets the range (*All*, *Current*, *First = current*, *Last = current*, or type the numbers);
-  the ROIs apply to every slice in the range, and the slider label says when the displayed slice is
-  outside it. NPS ensemble-averages every ROI on every slice; TTF averages the slices before forming the
-  edge spread function and reports the per-slice background noise.
+* **Several series** (e.g. repeat scans of the phantom for more averages): *Add images…* / *Add folder…*
+  (or *File ▸ Add…*) adds a series to the loaded ones, keeping the ROIs and parameters; a folder with
+  several series lets you tick the ones to load. Series must have the same matrix and pixel size; a
+  warning appears if kernel, kVp, reconstruction FOV, slice thickness or exposure differ.
+* **Slices**: the slider under the image (or `PgUp`/`PgDown`) scrolls through all slices; its label shows
+  the series and slice. In *Series and slices to measure*, tick the series to include and set each one's
+  slice range (*All*, *Current*, *First = current*, *Last = current*, or type the numbers; the range boxes
+  follow the displayed series). *Same range in all* copies a range to every series. The ROIs apply to
+  every selected slice, and the slider label says when the displayed slice is not measured. NPS ensemble-averages every ROI on every slice; TTF averages the slices before forming the
+  edge spread function and reports the per-slice background noise. With several series the TTF finds the
+  rod again in each one, so a phantom repositioned between scans is handled.
 * **Display window**: level/width boxes, or drag the lines on the histogram next to the image; *Auto* returns
   to the DICOM header window. Mouse wheel zooms, drag pans, *Fit view* resets. The status bar shows
   x, y and HU under the cursor.
@@ -47,9 +53,17 @@ Try it without data:
 
     python -c "from imquest.demo import write_demo_dicoms; write_demo_dicoms('demo')"
 
-creates two 8-slice series: `demo/nps/` (uniform, sigma = 15 HU) and `demo/ttf/` (25.4 mm rod, 120 HU,
-noise 6 HU, PSF sigma = 0.6 mm, so the true f50 is 0.312 mm⁻¹). Open either folder; on the TTF tab,
-double-click near pixel (258, 249).
+creates 8-slice series `demo/nps/` (uniform, sigma = 15 HU) and `demo/ttf/` (25.4 mm rod, 120 HU,
+noise 6 HU, PSF sigma = 0.6 mm, so the true f50 is 0.312 mm⁻¹), plus repeat scans `demo/nps_repeat/` and
+`demo/ttf_repeat/` (in the TTF repeat the rod has moved by a few pixels). Open a folder, then *Add folder…*
+its repeat; on the TTF tab, double-click near pixel (258, 249).
+
+## NPS method
+
+`measure_nps` detrends each ROI with a 2-D quadratic, ensemble-averages |DFT|² over every ROI on every
+selected slice (of every series), normalises so that ∫NPS = variance, radially averages up to Nyquist and
+reports f_peak and f_av as in TG-233 Eqs. 4–5. See [`docs/NPS_METHOD.md`](docs/NPS_METHOD.md) for the
+step-by-step algorithm and a comparison with TG-233 and Boedeker et al. (2007).
 
 ## TTF method
 
@@ -132,8 +146,11 @@ print(det.dprime, det.auc)
 
 ## CLI
 
-    imquest nps   DICOM_DIR --roi 100,100,64,64 --roi 300,100,64,64 --out nps.npz
-    imquest ttf   DICOM_DIR --center 256,240 --rod-diameter 25.4 --out ttf.npz
+    imquest nps   DICOM_DIR [DICOM_DIR ...] --roi 100,100,64,64 --roi 300,100,64,64 --out nps.npz
+    imquest ttf   DICOM_DIR [DICOM_DIR ...] --center 256,240 --rod-diameter 25.4 --out ttf.npz
+
+Give several folders (repeat scans) to pool their slices; `--z-range=-45,0` selects slices by z in every
+folder (use the `=` form when the range starts with a minus sign).
     imquest dprime --ttf ttf.npz --nps nps.npz --model NPWE --diameter 5 --contrast 15
 
 ## MATLAB → Python map

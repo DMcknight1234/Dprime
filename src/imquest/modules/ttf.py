@@ -20,7 +20,8 @@ class TTFParams(BaseModel):
     center_mode: Literal["per slice", "linear fit", "mean"] = Field(
         "per slice", title="Centre",
         description="per slice: each slice uses its own centre. linear fit: centres fitted by a straight line "
-                    "through the slices (steadier at low CNR; follows a tilted rod). mean: one centre.")
+                    "through the slices of each series (steadier at low CNR; follows a tilted rod). mean: one "
+                    "centre per series.")
     upsample: int = Field(10, title="Centre upsampling", ge=2, le=20,
                           description="Upsampling factor of the sub-pixel cross-correlation centre search")
     bin_fraction: float = Field(0.1, title="ESF bin width", ge=0.02, le=1, json_schema_extra={"unit": "px"},
@@ -62,15 +63,16 @@ class TTFModule(AnalysisModule):
         ny, nx = image.shape
         if cx - r < 0 or cy - r < 0 or cx + r > nx - 1 or cy + r > ny - 1:
             raise ValueError("the ROI circle must lie entirely inside the image")
-        first, last = image.check_range(slices)
+        idx = image.resolve(slices)
         ps = params.pixel_size
         roi_mm = r * ps
-        ttf = measure_ttf(image.stack((first, last)), (cx, cy), roi_mm, params.rod_diameter, ps,
+        ttf = measure_ttf(image.volume[idx].astype(float), (cx, cy), roi_mm, params.rod_diameter, ps,
                           upsample=params.upsample, center_mode=params.center_mode,
+                          groups=image.series_labels()[idx],
                           bin_fraction=params.bin_fraction, smooth=params.smooth_esf,
                           monotonic_tolerance=params.monotonic_tolerance / 100, hann=params.hann_window,
                           slice_thickness=image.slice_thickness, series_uid=image.series_uid,
-                          slices=(first, last))
+                          slices=tuple(int(i) for i in idx))
         st = ttf.stats
         n = st["n_slices"]
         ncx, ncy = st["center"]
@@ -87,7 +89,7 @@ class TTFModule(AnalysisModule):
         if abs(edge - rod_r) > 0.1 * rod_r:
             warnings.append(f"The edge was found at a radius of {edge:.2f} mm but the rod diameter is set to "
                             f"{params.rod_diameter:g} mm (radius {rod_r:.2f} mm): check the rod diameter")
-        if n > 1 and params.center_mode == "per slice" and st["center_jitter_px"] > 0.5:
+        if params.center_mode == "per slice" and st["center_jitter_px"] > 0.5:
             warnings.append(f"The rod centre varies by {st['center_jitter_px']:.2f} px (RMS) between slices; if the "
                             "rod is noisy rather than tilted, the 'linear fit' centre mode may be steadier")
         if ttf.f10 > nyq:
@@ -117,7 +119,7 @@ class TTFModule(AnalysisModule):
             Value("Noise reduction", denoise),
             Value("Pixel size", ps, "mm", ".4g"),
             Value("Nyquist frequency", nyq, "1/mm"),
-            *slice_values(image, first, last),
+            *slice_values(image, idx),
         ]
 
         series = [Series(ttf.f, ttf.ttf, "TTF")]
@@ -146,5 +148,6 @@ class TTFModule(AnalysisModule):
                            Series(pr["r"], pr["window"] * float(np.max(lsf)), "Hann window (scaled)")]
         lsf_plot = Plot(title="Line spread function", xlabel="Distance from rod centre (mm)",
                         ylabel="LSF (1/mm)", name="LSF", series=lsf_series, xlim=(0.0, float(pr["r"][-1])))
+        slice_rois = {int(i): (float(c[0]), float(c[1]), r) for i, c in zip(idx, st["centers"])}
         return ModuleResult(values=values, plot=plot, extra_plots=[esf_plot, lsf_plot], warnings=warnings,
-                            rois=(ncx, ncy, r), data=ttf)
+                            rois=(ncx, ncy, r), slice_rois=slice_rois, data=ttf)

@@ -85,7 +85,7 @@ def test_nps_workflow(window, demo):
     assert res is not None and p.banner.isHidden()
     assert p.table.rowCount() == len(res.values) and p.table.item(0, 0).text() == "Noise (pixel SD)"
     rows = {p.table.item(i, 0).text(): p.table.item(i, 1).text() for i in range(p.table.rowCount())}
-    assert rows["ROI samples (ROIs × slices)"] == "24" and rows["Slices used"] == "8 (1–8 of 8)"
+    assert rows["ROI samples (ROIs × slices)"] == "24 (TG-233 target: 100)" and rows["Slices used"] == "8 (1–8 of 8)"
     assert float(p.table.item(0, 1).text()) == pytest.approx(15.0, rel=0.1)
     assert p.plot_item.titleLabel.text.startswith("NPS")
     p.clear_rois()
@@ -282,3 +282,88 @@ def test_single_file_loads_series_and_multi_series_choice(window, demo, tmp_path
     write_dicom_slice(tmp_path / "solo.dcm", np.zeros((32, 32)), 1.0, series_uid="9.9")
     assert p.load_paths([str(tmp_path / "solo.dcm")]) and p.image.n_slices == 1
     assert not p.slice_box.isEnabled() and p.viewer.slice_bar.isHidden()
+
+
+def test_add_series_pools_slices_and_keeps_rois(window, demo):
+    p = window.panels[0]
+    assert not p.add_btn.isEnabled()
+    p.load_path(str(demo["nps"]))
+    assert p.add_btn.isEnabled() and p.series_list.count() == 1 and not p.remove_series_btn.isEnabled()
+    for x, y in [(120, 120), (380, 380)]:
+        p._double_clicked(x, y)
+    p.form.widget("pixel_size_x").setValue(0.69)                  # a user edit survives adding a series
+    assert p.load_paths([str(demo["nps_repeat"])], append=True)
+    assert p.image.n_series == 2 and p.image.n_slices == 16 and len(p.rois()) == 2
+    assert p.form.values()["pixel_size_x"] == pytest.approx(0.69)
+    assert p.series_list.count() == 2 and p.remove_series_btn.isEnabled()
+    assert "2 series" in p.file_label.text() and "16 of 16 slices selected from 2 of 2 series" in p.range_label.text()
+    assert p.slice_selection().tolist() == list(range(16))
+    # the slider label names the series; the range boxes follow the displayed series
+    p.viewer.set_slice(10)
+    assert p.viewer.slice_label.text().startswith("series 2/2 · 3 / 8")
+    assert p.series_list.currentRow() == 1 and p.range_title.text() == "Slices of series 2"
+    p.set_slice_range(2, 5)                                       # series 2 only
+    assert p.slice_selection().tolist() == list(range(8)) + list(range(10, 14))
+    assert "slices 3–6" in p.series_list.item(1).text()
+    p.apply_range_to_all_series()
+    assert p.slice_selection().tolist() == [2, 3, 4, 5, 10, 11, 12, 13]
+    p.set_series_included(0, False)                               # untick series 1
+    assert p.slice_selection().tolist() == [10, 11, 12, 13] and "not used" in p.series_list.item(0).text()
+    p.viewer.set_slice(3)
+    assert "not measured" in p.viewer.slice_label.text()
+    res = p.run()
+    assert res.data.stats["n_rois"] == 2 * 4
+    rows = {v.label: v.text() for v in res.values}
+    assert rows["Slices used"] == "4 (from 1 series)" and rows["Series 2: demo NPS (uniform) repeat"].startswith("4 (3–6 of 8)")
+    p.set_series_included(1, False)
+    assert p.run() is None and "no slices are selected" in p.banner.text()
+    p.set_series_included(0, True)
+    # selecting a series in the list shows it
+    p.series_list.setCurrentRow(1)
+    assert p.current_series() == 1
+    # removing a series keeps the ROIs and the other series' range
+    p.remove_series(0)
+    assert p.image.n_series == 1 and p.image.n_slices == 8 and len(p.rois()) == 2
+    assert p.slice_range() == (2, 5) and p.slice_selection().size == 0       # series 2 was unticked
+
+
+def test_add_series_errors_and_warnings(window, demo, tmp_path):
+    from imquest.demo import write_dicom_slice
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    small = tmp_path / "small"
+    small.mkdir()
+    write_dicom_slice(small / "a.dcm", np.zeros((64, 64)), 0.7, series_uid="1.2.9")
+    assert not p.load_paths([str(small)], append=True)
+    assert "image sizes" in p.banner.text() and p.image.n_series == 1           # old images kept
+    assert not p.load_paths([str(demo["nps"])], append=True) and "already loaded" in p.banner.text()
+    other = tmp_path / "kernel"
+    other.mkdir()
+    for i in range(2):
+        write_dicom_slice(other / f"{i}.dcm", np.zeros((512, 512)), 0.7, series_uid="1.2.10", z=float(i),
+                          thickness=1.0, extra={"ConvolutionKernel": "B70f"})
+    assert p.load_paths([str(other)], append=True) and p.image.n_series == 2
+    assert not p.banner.isHidden() and "slice thickness" in p.banner.text()
+
+
+def test_choose_several_series_from_one_folder(window, demo, tmp_path):
+    import shutil
+    p = window.panels[0]
+    both = tmp_path / "both"
+    shutil.copytree(demo["nps"], both / "a")
+    shutil.copytree(demo["nps_repeat"], both / "b")
+    p.choose_series = lambda series: [s.uid for s in series]
+    assert p.load_paths([str(both)]) and p.image.n_series == 2 and p.image.n_slices == 16
+
+
+def test_ttf_with_a_repositioned_repeat_scan(window, demo):
+    p = window.panels[1]
+    p.load_path(str(demo["ttf"]))
+    p.load_paths([str(demo["ttf_repeat"])], append=True)
+    p._double_clicked(258, 249)
+    p.viewer.set_slice(12)                                        # a slice of the repeat scan
+    res = p.run()
+    assert res is not None and p.banner.isHidden()
+    cx, cy, _ = p.circle_geometry()                               # ROI moves to that slice's centre
+    assert (cx, cy) == pytest.approx(demo["truth"]["rod_center_px_repeat"], abs=0.1)
+    assert res.data.f50 == pytest.approx(demo["truth"]["f50_expected"], rel=0.03)

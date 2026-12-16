@@ -160,3 +160,24 @@ def test_measure_ttf_validation():
         measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, bin_fraction=0)
     with pytest.raises(ValueError, match="centre mode"):
         measure_ttf(imgs, (76, 84), 25.4, 25.4, ps, center_mode="median")
+
+
+def test_measure_ttf_groups_follow_a_repositioned_rod():
+    a, (ps, *_) = _synthetic_rod(noise=5.0, nslices=3, center=(79.7, 80.3), seed=1)
+    b, _ = _synthetic_rod(noise=5.0, nslices=3, center=(84.2, 77.1), seed=2)        # moved 4.5 px, 3.2 px
+    stack, groups = np.concatenate([a, b]), [0, 0, 0, 1, 1, 1]
+    ttf = measure_ttf(stack, (79, 81), 25.4, 25.4, ps, groups=groups)
+    c = np.array(ttf.stats["centers"])
+    assert c[:3] == pytest.approx(np.tile((79.7, 80.3), (3, 1)), abs=0.1)
+    assert c[3:] == pytest.approx(np.tile((84.2, 77.1), (3, 1)), abs=0.1)
+    assert ttf.stats["center_jitter_px"] < 0.1
+    fit = measure_ttf(stack, (79, 81), 25.4, 25.4, ps, groups=groups, center_mode="linear fit")
+    assert np.array(fit.stats["centers"])[3:] == pytest.approx(np.tile((84.2, 77.1), (3, 1)), abs=0.1)
+    with pytest.raises(ValueError, match="one label per slice"):
+        measure_ttf(stack, (79, 81), 25.4, 25.4, ps, groups=[0, 1])
+
+
+def test_measure_ttf_reports_a_missing_rod():
+    imgs, (ps, *_) = _synthetic_rod(noise=0.0, nslices=1, n=240, center=(119.7, 120.3))
+    with pytest.raises(ValueError, match="slice 1 of 1: the rod was not found.*rod diameter"):
+        measure_ttf(imgs, (119.7 + 40, 120.3), 25.4, 25.4, ps)        # ROI 20 mm away from the rod

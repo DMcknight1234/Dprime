@@ -26,6 +26,7 @@ class CTVolume:
     series_description: str = ""
     window: tuple[float, float] | None = None    # (level, width) from the first image's header
     files: list[Path] = field(default_factory=list)
+    acquisition: dict = field(default_factory=dict)   # kernel, kVp, mAs, ... (see ACQUISITION_TAGS)
 
     @property
     def psize(self) -> tuple[float, float]:
@@ -57,6 +58,35 @@ class SeriesInfo:
     def label(self) -> str:
         return (f"{self.description or '(no description)'} — {self.n} image{'s' if self.n != 1 else ''}, "
                 f"{self.cols}×{self.rows}")
+
+
+# DICOM attributes shown for each series and compared when series are combined
+ACQUISITION_TAGS = {
+    "kernel": "ConvolutionKernel",
+    "kvp": "KVP",
+    "mas": "Exposure",
+    "ctdivol": "CTDIvol",
+    "recon_diameter": "ReconstructionDiameter",
+    "manufacturer": "Manufacturer",
+    "model": "ManufacturerModelName",
+    "study_date": "StudyDate",
+    "series_number": "SeriesNumber",
+}
+
+
+def acquisition_info(ds) -> dict:
+    out = {}
+    for key, tag in ACQUISITION_TAGS.items():
+        v = getattr(ds, tag, None)
+        if v is None or v == "":
+            continue
+        if isinstance(v, pydicom.multival.MultiValue):
+            v = "\\".join(str(x) for x in v)
+        try:
+            out[key] = float(v) if key in ("kvp", "mas", "ctdivol", "recon_diameter") else str(v)
+        except (TypeError, ValueError):
+            out[key] = str(v)
+    return out
 
 
 class MultipleSeriesError(ValueError):
@@ -162,7 +192,7 @@ def load_ct_series(source: Source, series_uid: str | None = None, progress: Prog
                     slice_thickness=float(getattr(ds0, "SliceThickness", np.nan) or np.nan),
                     slice_spacing=abs(spacing), series_uid=chosen.uid, positions=positions,
                     series_description=chosen.description, window=window,
-                    files=[f for *_, f in slices])
+                    files=[f for *_, f in slices], acquisition=acquisition_info(ds0))
 
 
 def _z_of(ds) -> float:

@@ -91,3 +91,17 @@ def test_cli_nps_and_ttf_from_dicom(tmp_path, capsys):
     write_series(tmp_path / "ct", n=3, size=64)
     assert main(["nps", str(tmp_path / "ct"), "--roi", "0,0,32,32", "--out", str(tmp_path / "n.npz")]) == 0
     assert "noise_HU" in json.loads(capsys.readouterr().out)
+
+
+def test_cli_pools_several_folders(tmp_path, capsys):
+    from imquest.demo import write_demo_dicoms
+    d = write_demo_dicoms(tmp_path / "demo", size=256)
+    rois = ["--roi", "20,20,64,64", "--roi", "160,160,64,64"]
+    assert main(["nps", str(d["nps"]), str(d["nps_repeat"]), *rois, "--z-range=-5,5",
+                 "--out", str(tmp_path / "n.npz")]) == 0
+    assert json.loads(capsys.readouterr().out)["roi_samples"] == 2 * 4 * 2       # ROIs x slices in range x scans
+    cx, cy = d["truth"]["rod_center_px"]
+    assert main(["ttf", str(d["ttf"]), str(d["ttf_repeat"]), "--center", f"{cx:.0f},{cy:.0f}",
+                 "--rod-diameter", "25.4", "--out", str(tmp_path / "t.npz")]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["f50"] == pytest.approx(d["truth"]["f50_expected"], rel=0.05)

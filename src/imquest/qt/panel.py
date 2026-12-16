@@ -9,12 +9,13 @@ import pyqtgraph as pg
 from pydantic import ValidationError
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QPen
-from PySide6.QtWidgets import (QApplication, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout, QGroupBox,
-                               QHBoxLayout, QHeaderView, QInputDialog, QLabel, QProgressDialog, QPushButton,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFileDialog, QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+                               QListWidget, QListWidgetItem, QProgressDialog, QPushButton,
                                QScrollArea, QSpinBox, QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
-from ..image import LoadedImage, auto_window, load_image
+from ..image import LoadedImage, auto_window, compare_series, load_image
 from ..io import MultipleSeriesError, SeriesInfo
 from ..modules import AnalysisModule, ModuleResult, Plot, ROIKind
 from .paramform import ParamForm
@@ -27,6 +28,34 @@ _STYLES = {"dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine, "solid": Qt
 
 class LoadCancelled(Exception):
     pass
+
+
+class SeriesChooser(QDialog):
+    """Pick one or more of the series found in a folder."""
+
+    def __init__(self, series: list[SeriesInfo], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Choose series")
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("These images contain several series. Tick the ones to load; their slices are "
+                             "pooled, e.g. repeated scans of the same phantom."))
+        self.list = QListWidget()
+        for k, s in enumerate(series):
+            item = QListWidgetItem(s.label())
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if k == 0 else Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole, s.uid)
+            self.list.addItem(item)
+        lay.addWidget(self.list)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.resize(560, 320)
+
+    def uids(self) -> list[str]:
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.CheckState.Checked]
 
 
 class _LoadProgress:
@@ -107,6 +136,18 @@ class ModulePanel(QWidget):
         open_row.addWidget(self.open_btn)
         open_row.addWidget(self.open_dir_btn)
         lay.addLayout(open_row)
+        add_row = QHBoxLayout()
+        self.add_btn = QPushButton("Add images…")
+        self.add_btn.setToolTip("Add another series (e.g. a repeat scan of the phantom). Its slices are pooled "
+                                "with the loaded ones; the ROIs are kept.")
+        self.add_btn.clicked.connect(self.choose_files_to_add)
+        self.add_dir_btn = QPushButton("Add folder…")
+        self.add_dir_btn.setToolTip("Add the series in a folder to the loaded images")
+        self.add_dir_btn.clicked.connect(self.choose_folder_to_add)
+        for b in (self.add_btn, self.add_dir_btn):
+            b.setEnabled(False)
+            add_row.addWidget(b)
+        lay.addLayout(add_row)
         self.file_label = QLabel("No image loaded")
         self.file_label.setObjectName("muted")
         self.file_label.setWordWrap(True)
@@ -145,8 +186,30 @@ class ModulePanel(QWidget):
         pl.addWidget(self.form)
         lay.addWidget(box)
 
-        sbox = QGroupBox("Slices to measure")
+        sbox = QGroupBox("Series and slices to measure")
         sg = QGridLayout(sbox)
+        self.series_list = QListWidget()
+        self.series_list.setObjectName("seriesList")
+        self.series_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.series_list.setMaximumHeight(118)
+        self.series_list.setWordWrap(True)
+        self.series_list.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.series_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.series_list.setToolTip("Tick the series to include. Select one to edit its slice range.")
+        self.series_list.itemChanged.connect(self._series_item_changed)
+        self.series_list.currentRowChanged.connect(self._series_selected)
+        sg.addWidget(self.series_list, 0, 0, 1, 4)
+        self.remove_series_btn = QPushButton("Remove series")
+        self.remove_series_btn.setToolTip("Remove the selected series from the loaded images")
+        self.remove_series_btn.clicked.connect(lambda: self.remove_series(self.current_series()))
+        self.same_range_btn = QPushButton("Same range in all")
+        self.same_range_btn.setToolTip("Use the selected series' slice range in every series "
+                                       "(repeated scans at the same table position)")
+        self.same_range_btn.clicked.connect(self.apply_range_to_all_series)
+        sg.addWidget(self.remove_series_btn, 1, 0, 1, 2)
+        sg.addWidget(self.same_range_btn, 1, 2, 1, 2)
+        self.range_title = QLabel("Slices")
+        sg.addWidget(self.range_title, 2, 0, 1, 4)
         self.first_spin, self.last_spin = QSpinBox(), QSpinBox()
         for sp in (self.first_spin, self.last_spin):
             sp.setRange(1, 1)
@@ -154,26 +217,27 @@ class ModulePanel(QWidget):
             sp.valueChanged.connect(self._range_edited)
         self.first_spin.setObjectName("firstSlice")
         self.last_spin.setObjectName("lastSlice")
-        sg.addWidget(QLabel("From"), 0, 0)
-        sg.addWidget(self.first_spin, 0, 1)
-        sg.addWidget(QLabel("to"), 0, 2)
-        sg.addWidget(self.last_spin, 0, 3)
-        buttons = (("All", self.select_all_slices, "Measure over every slice"),
-                   ("Current", self.select_current_slice, "Measure on the displayed slice only"),
-                   ("First = current", lambda: self.set_slice_range(self.viewer.current_slice, None),
-                    "Start the range at the displayed slice"),
-                   ("Last = current", lambda: self.set_slice_range(None, self.viewer.current_slice),
-                    "End the range at the displayed slice"))
+        sg.addWidget(QLabel("From"), 3, 0)
+        sg.addWidget(self.first_spin, 3, 1)
+        sg.addWidget(QLabel("to"), 3, 2)
+        sg.addWidget(self.last_spin, 3, 3)
+        buttons = (("All", self.select_all_slices, "Use every slice of this series"),
+                   ("Current", self.select_current_slice, "Use only the displayed slice of this series"),
+                   ("First = current", lambda: self.set_slice_range(self._local(self.viewer.current_slice), None),
+                    "Start this series' range at the displayed slice"),
+                   ("Last = current", lambda: self.set_slice_range(None, self._local(self.viewer.current_slice)),
+                    "End this series' range at the displayed slice"))
         for k, (text, slot, tip) in enumerate(buttons):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(lambda _c=False, f=slot: f())
-            sg.addWidget(b, 1 + k // 2, 2 * (k % 2), 1, 2)
+            sg.addWidget(b, 4 + k // 2, 2 * (k % 2), 1, 2)
         self.range_label = QLabel("")
         self.range_label.setObjectName("muted")
         self.range_label.setWordWrap(True)
-        sg.addWidget(self.range_label, 3, 0, 1, 4)
+        sg.addWidget(self.range_label, 6, 0, 1, 4)
         self.slice_box = sbox
+        self._ranges: list[list] = []            # per series: [included, first, last] (0-based, within series)
         sbox.setEnabled(False)
         lay.addWidget(sbox)
 
@@ -207,8 +271,12 @@ class ModulePanel(QWidget):
         self.viewer.doubleClicked.connect(self._double_clicked)
         self.viewer.levelsChanged.connect(self._levels_from_histogram)
         self.viewer.hovered.connect(self._hover)
-        self.viewer.sliceChanged.connect(lambda _i: self._update_slice_text())
+        self.viewer.sliceChanged.connect(self._slice_changed)
         return self.viewer
+
+    def _slice_changed(self, _i: int) -> None:
+        if self.image is not None and self._ranges:
+            self._sync_series_controls()             # the range boxes follow the displayed series
 
     def _build_results(self) -> QWidget:
         w = QWidget()
@@ -309,48 +377,106 @@ class ModulePanel(QWidget):
         if d:
             self.load_paths([d])
 
-    def choose_series(self, series: list[SeriesInfo]) -> str | None:
-        """Ask which series to load (tests replace this method)."""
-        labels = [s.label() for s in series]
-        item, ok = QInputDialog.getItem(self, "Choose a series", "These images contain several series:",
-                                        labels, 0, False)
-        return series[labels.index(item)].uid if ok else None
+    def choose_files_to_add(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add a series", self.start_dir, DICOM_FILTER)
+        if paths:
+            self.load_paths(paths, append=True)
+
+    def choose_folder_to_add(self) -> None:
+        d = QFileDialog.getExistingDirectory(self, "Add the series in a folder", self.start_dir)
+        if d:
+            self.load_paths([d], append=True)
+
+    def choose_series(self, series: list[SeriesInfo]) -> list[str] | None:
+        """Ask which series to load; ``None`` if cancelled (tests replace this method)."""
+        dlg = SeriesChooser(series, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        return dlg.uids() or None
 
     def load_path(self, path: str) -> bool:
         return self.load_paths([path])
 
-    def load_paths(self, paths: list[str], series_uid: str | None = None) -> bool:
-        """Load a folder, one file (plus the rest of its series) or several files."""
+    def load_paths(self, paths: list[str], series_uid=None, append: bool = False) -> bool:
+        """Load a folder, one file (plus the rest of its series) or several files.
+
+        With ``append`` the new series are added to the loaded ones (ROIs and settings are kept).
+        """
         paths = [str(p) for p in paths]
+        if append and self.image is None:
+            append = False
         single = len(paths) == 1
         source = paths[0] if single else paths
         progress = _LoadProgress(self)
         try:
             img = load_image(source, series_uid, whole_series=single, progress=progress)
+            warnings = compare_series(img.segments)
+            if append:
+                img, warnings = self.image.append(img)
         except MultipleSeriesError as exc:
             progress.close()
-            uid = self.choose_series(exc.series)
-            return False if uid is None else self.load_paths(paths, uid)
+            uids = self.choose_series(exc.series)
+            if not uids:
+                return False
+            uids = [uids] if isinstance(uids, str) else list(uids)
+            return self.load_paths(paths, uids if len(uids) > 1 else uids[0], append)
         except LoadCancelled:
             self.message.emit("Loading cancelled")
             return False
         except Exception as exc:                            # noqa: BLE001 - report any load failure
-            self._show_banner(f"Could not load {paths[0] if single else f'{len(paths)} files'}: {exc}", "error")
+            what = paths[0] if single else f"{len(paths)} files"
+            self._show_banner(f"Could not {'add' if append else 'load'} {what}: {exc}", "error")
             self.message.emit("Could not load the images")
             return False
         finally:
             progress.close()
-        self.set_image(img, paths[0])
+        self.set_image(img, paths[0], keep=append)
+        if warnings:
+            self._show_banner("; ".join(warnings), "warning")
         return True
 
-    def set_image(self, img: LoadedImage, origin: str = "") -> None:
-        self.clear_rois()
+    def set_image(self, img: LoadedImage, origin: str = "", keep: bool = False) -> None:
+        """Show a new stack. With ``keep`` (series added or removed) the ROIs, parameters, window and the
+        slice ranges of series that are still loaded are kept."""
+        old = self.image
+        old_ranges = {s.uid: r for s, r in zip(old.segments, self._ranges)} if (keep and old) else {}
+        current_uid = old.segments[old.series_of(self.viewer.current_slice)].uid if (keep and old) else None
+        if not keep:
+            self.clear_rois()
+            self.form.set_values(**self.module.default_params(img).model_dump())
         self._clear_result()
         self.image = img
-        self.form.set_values(**self.module.default_params(img).model_dump())
-        ny, nx = img.shape
-        name = Path(origin).name if origin else Path(img.path).name
+        self._ranges = [list(old_ranges.get(s.uid, [True, 0, s.n - 1])) for s in img.segments]
+        self.file_label.setText(self._describe(img, origin))
+        for b in (self.add_btn, self.add_dir_btn):
+            b.setEnabled(True)
+        if keep and old is not None:
+            uids = [s.uid for s in img.segments]
+            k = uids.index(current_uid) if current_uid in uids else len(uids) - 1
+            start = img.segments[k].start + img.segments[k].n // 2
+            self.viewer.set_volume(img.volume, self.viewer.window(), start)
+        else:
+            start = img.segments[0].n // 2
+            lvl, wid = auto_window(img.slice(start), img.window)
+            self.viewer.set_volume(img.volume, (lvl, wid), start)   # before the ranges: labels read the slider
+            self._set_window_boxes(lvl, wid)
+        self._rebuild_series_list()
+        self._hide_banner()
         n = img.n_slices
+        what = f"{img.n_series} series, {n} slices" if img.n_series > 1 else f"{n} slice{'s' if n != 1 else ''}"
+        self.message.emit(f"{self.module.title}: {what} loaded")
+        if origin:
+            self.fileLoaded.emit(origin)
+
+    @staticmethod
+    def _describe(img: LoadedImage, origin: str) -> str:
+        ny, nx = img.shape
+        n = img.n_slices
+        if img.n_series > 1:
+            lines = [f"{img.n_series} series · {n} slices", f"{nx}×{ny} px · pixel {img.psize[0]:.3f}×"
+                                                            f"{img.psize[1]:.3f} mm"]
+            return "\n".join(lines)
+        name = Path(origin).name if origin else Path(img.path).name
         lines = [name or img.path, f"{n} slice{'s' if n != 1 else ''} · {nx}×{ny} px · "
                                    f"pixel {img.psize[0]:.3f}×{img.psize[1]:.3f} mm"]
         if np.isfinite(img.slice_thickness):
@@ -358,69 +484,156 @@ class ModulePanel(QWidget):
             lines.append(f"thickness {img.slice_thickness:.2f} mm{spacing}")
         if img.description:
             lines.append(img.description)
-        self.file_label.setText("\n".join(lines))
-        for sp in (self.first_spin, self.last_spin):
-            sp.blockSignals(True)
-            sp.setRange(1, n)
-            sp.blockSignals(False)
-        self.slice_box.setEnabled(n > 1)
-        start = n // 2
-        lvl, wid = auto_window(img.slice(start), img.window)
-        self.viewer.set_volume(img.volume, (lvl, wid), start)     # before the range: labels read the slider
-        self.set_slice_range(0, n - 1)
-        self._set_window_boxes(lvl, wid)
-        self._hide_banner()
-        self.message.emit(f"{self.module.title}: loaded {n} slice{'s' if n != 1 else ''} from {name}")
-        if origin:
-            self.fileLoaded.emit(origin)
+        return "\n".join(lines)
 
-    # --------------------------------------------------------------- slices
-    def slice_range(self) -> tuple[int, int]:
-        """Inclusive, 0-based (first, last) slice range to measure."""
-        return self.first_spin.value() - 1, self.last_spin.value() - 1
+    def remove_series(self, k: int) -> None:
+        if self.image is None or self.image.n_series < 2:
+            return
+        self.set_image(self.image.without_series(k), keep=True)
 
-    def set_slice_range(self, first: int | None, last: int | None) -> None:
-        cur_first, cur_last = self.slice_range()
-        first = cur_first if first is None else first
-        last = cur_last if last is None else last
-        if first > last:                                     # keep the range valid
-            first, last = (first, first) if first != cur_first else (last, last)
-        for sp, v in ((self.first_spin, first), (self.last_spin, last)):
+    # --------------------------------------------------------------- series
+    def current_series(self) -> int:
+        """Index of the series containing the displayed slice."""
+        return self.image.series_of(self.viewer.current_slice) if self.image is not None else 0
+
+    def _local(self, i: int) -> int:
+        """Index of global slice ``i`` within its series."""
+        return i - self.image.segments[self.image.series_of(i)].start
+
+    def _rebuild_series_list(self) -> None:
+        img = self.image
+        lst = self.series_list
+        lst.blockSignals(True)
+        lst.clear()
+        for k, seg in enumerate(img.segments):
+            item = QListWidgetItem()
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Checked if self._ranges[k][0] else Qt.CheckState.Unchecked)
+            tip = [seg.uid] + [f"{key}: {v}" for key, v in seg.acquisition.items()]
+            item.setToolTip("\n".join(tip))
+            lst.addItem(item)
+        lst.blockSignals(False)
+        multi = img.n_series > 1
+        self.slice_box.setEnabled(img.n_slices > 1 or multi)
+        self.remove_series_btn.setEnabled(multi)
+        self.same_range_btn.setEnabled(multi)
+        self._sync_series_controls()
+
+    def _series_item_text(self, k: int) -> str:
+        seg = self.image.segments[k]
+        inc, a, b = self._ranges[k]
+        used = (f"slices {a + 1}–{b + 1} of {seg.n}" if b > a else f"slice {a + 1} of {seg.n}") if inc else "not used"
+        kernel = seg.acquisition.get("kernel")
+        return f"{k + 1}. {seg.description or '(no description)'}\n    {used}" + (f" · {kernel}" if kernel else "")
+
+    def _sync_series_controls(self) -> None:
+        """Update the list texts, the selection and the range boxes for the displayed slice's series."""
+        img = self.image
+        if img is None:
+            return
+        k = self.current_series()
+        seg = img.segments[k]
+        lst = self.series_list
+        lst.blockSignals(True)
+        for j in range(lst.count()):
+            lst.item(j).setText(self._series_item_text(j))
+        lst.setCurrentRow(k)
+        lst.blockSignals(False)
+        self.range_title.setText(f"Slices of series {k + 1}" if img.n_series > 1 else "Slices")
+        _, a, b = self._ranges[k]
+        for sp, v in ((self.first_spin, a), (self.last_spin, b)):
             sp.blockSignals(True)
+            sp.setRange(1, seg.n)
             sp.setValue(v + 1)
             sp.blockSignals(False)
         self._update_slice_text()
 
+    def _series_item_changed(self, item: QListWidgetItem) -> None:
+        k = self.series_list.row(item)
+        self._ranges[k][0] = item.checkState() == Qt.CheckState.Checked
+        self._sync_series_controls()
+
+    def _series_selected(self, k: int) -> None:
+        """Selecting a series in the list shows the middle of its slice range."""
+        if self.image is None or k < 0 or k == self.current_series():
+            return
+        _, a, b = self._ranges[k]
+        self.viewer.set_slice(self.image.segments[k].start + (a + b) // 2)
+
+    def set_series_included(self, k: int, included: bool) -> None:
+        self.series_list.item(k).setCheckState(Qt.CheckState.Checked if included else Qt.CheckState.Unchecked)
+
+    def apply_range_to_all_series(self) -> None:
+        _, a, b = self._ranges[self.current_series()]
+        for k, seg in enumerate(self.image.segments):
+            lo = min(a, seg.n - 1)
+            self._ranges[k][1:] = [lo, max(lo, min(b, seg.n - 1))]
+        self._sync_series_controls()
+
+    # --------------------------------------------------------------- slices
+    def slice_range(self) -> tuple[int, int]:
+        """Inclusive, 0-based (first, last) range within the displayed slice's series."""
+        _, a, b = self._ranges[self.current_series()] if self._ranges else (True, 0, 0)
+        return a, b
+
+    def set_slice_range(self, first: int | None, last: int | None) -> None:
+        """Set the displayed series' range (0-based, within the series); ``None`` keeps that end."""
+        if self.image is None:
+            return
+        k = self.current_series()
+        _, cur_first, cur_last = self._ranges[k]
+        first = cur_first if first is None else first
+        last = cur_last if last is None else last
+        if first > last:                                     # keep the range valid
+            first, last = (first, first) if first != cur_first else (last, last)
+        n = self.image.segments[k].n
+        self._ranges[k][1:] = [int(np.clip(first, 0, n - 1)), int(np.clip(last, 0, n - 1))]
+        self._sync_series_controls()
+
+    def slice_selection(self) -> np.ndarray:
+        """Global indices of every slice to measure (all included series, each with its own range)."""
+        if self.image is None:
+            return np.zeros(0, int)
+        parts = [np.arange(seg.start + a, seg.start + b + 1)
+                 for seg, (inc, a, b) in zip(self.image.segments, self._ranges) if inc]
+        return np.concatenate(parts) if parts else np.zeros(0, int)
+
     def select_all_slices(self) -> None:
         if self.image is not None:
-            self.set_slice_range(0, self.image.n_slices - 1)
+            self.set_slice_range(0, self.image.segments[self.current_series()].n - 1)
 
     def select_current_slice(self) -> None:
-        i = self.viewer.current_slice
+        i = self._local(self.viewer.current_slice)
         self.set_slice_range(i, i)
 
     def _range_edited(self) -> None:
-        first, last = self.slice_range()
+        first, last = self.first_spin.value() - 1, self.last_spin.value() - 1
         if self.sender() is self.first_spin and first > last:
-            self.set_slice_range(first, first)
+            last = first
         elif self.sender() is self.last_spin and last < first:
-            self.set_slice_range(last, last)
-        else:
-            self._update_slice_text()
+            first = last
+        self.set_slice_range(first, last)
 
     def _update_slice_text(self) -> None:
         img = self.image
         if img is None:
             return
-        first, last = self.slice_range()
-        n = last - first + 1
-        text = f"{n} of {img.n_slices} slice{'s' if img.n_slices != 1 else ''} selected"
-        if img.n_slices > 1:
-            text += f" · z {img.positions[first]:.2f} to {img.positions[last]:.2f} mm"
+        sel = self.slice_selection()
+        used = sum(1 for r in self._ranges if r[0])
+        text = f"{sel.size} of {img.n_slices} slice{'s' if img.n_slices != 1 else ''} selected"
+        if img.n_series > 1:
+            text += f" from {used} of {img.n_series} series"
+        elif img.n_slices > 1 and sel.size:
+            text += f" · z {img.positions[sel].min():.2f} to {img.positions[sel].max():.2f} mm"
         self.range_label.setText(text)
         i = self.viewer.current_slice
-        inside = first <= i <= last
-        self.viewer.set_slice_text(f"{i + 1} / {img.n_slices} · z = {img.positions[i]:.2f} mm"
+        k = img.series_of(i)
+        seg = img.segments[k]
+        inc, a, b = self._ranges[k]
+        local = i - seg.start
+        inside = inc and a <= local <= b
+        head = f"series {k + 1}/{img.n_series} · " if img.n_series > 1 else ""
+        self.viewer.set_slice_text(f"{head}{local + 1} / {seg.n} · z = {img.positions[i]:.2f} mm"
                                    + ("" if inside else " · not measured"))
 
     def dragEnterEvent(self, e) -> None:
@@ -614,7 +827,10 @@ class ModulePanel(QWidget):
             self._show_banner(_validation_text(exc), "error")
             return None
         try:
-            result = self.module.run(self.image, self.rois(), params, self.slice_range())
+            sel = self.slice_selection()
+            if sel.size == 0:
+                raise ValueError("no slices are selected: tick at least one series")
+            result = self.module.run(self.image, self.rois(), params, sel)
         except ValueError as exc:                            # user-correctable
             self._show_banner(str(exc), "error")
             self.message.emit(f"Cannot measure {self.module.title}: {exc}")
@@ -649,7 +865,9 @@ class ModulePanel(QWidget):
         if result.plot is not None:
             self._draw_plots(result)
         if result.rois is not None and self.module.roi_kind is ROIKind.CIRCLE:
-            self.set_circle(*result.rois)                    # ROI moves to the refined centre
+            # the ROI moves to the centre found on the displayed slice (or the mean centre)
+            roi = (result.slice_rois or {}).get(self.viewer.current_slice, result.rois)
+            self.set_circle(*roi)
         if result.warnings:
             self._show_banner("; ".join(result.warnings), "warning")
         else:

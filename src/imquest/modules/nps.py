@@ -42,10 +42,10 @@ class NPSModule(AnalysisModule):
     def run(self, image, rois, params, slices=None) -> ModuleResult:
         if not rois:
             raise ValueError("place at least one ROI on the image")
-        first, last = image.check_range(slices)
-        nps = measure_nps(image.stack((first, last)), rois, (params.pixel_size_x, params.pixel_size_y),
+        idx = image.resolve(slices)
+        nps = measure_nps(image.volume[idx].astype(float), rois, (params.pixel_size_x, params.pixel_size_y),
                           slice_thickness=image.slice_thickness, series_uid=image.series_uid,
-                          slices=(first, last))
+                          slices=tuple(int(i) for i in idx))
         px, py = nps.psize
         w, h = nps.settings["roi_size"]
         nyq = 1 / (2 * max(px, py))
@@ -55,11 +55,12 @@ class NPSModule(AnalysisModule):
             Value("Average frequency fav", nps.fav, "1/mm"),
             Value("NPS at peak", float(nps.nps.max()), "HU²·mm²", ".2f"),
             Value("Number of ROIs", len(rois)),
-            Value("ROI samples (ROIs × slices)", nps.stats["n_rois"]),
+            Value("ROI samples (ROIs × slices)", f"{nps.stats['n_rois']} (TG-233 target: 100)"
+                  if nps.stats["n_rois"] < 100 else nps.stats["n_rois"]),
             Value("ROI size", f"{w}×{h}", "px"),
             Value("Pixel size", f"{px:.4g}×{py:.4g}", "mm"),
             Value("Nyquist frequency", nyq, "1/mm"),
-            *slice_values(image, first, last),
+            *slice_values(image, idx),
         ]
         plot = Plot(title=f"NPS — noise {nps.noise:.2f} HU", xlabel="Spatial frequency (mm⁻¹)",
                     ylabel="NPS (HU² mm²)", series=[Series(nps.f, nps.nps)],
