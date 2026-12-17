@@ -268,9 +268,9 @@ def test_append_series_and_remove(tmp_path):
 
 def test_append_rejects_incompatible_and_warns_on_differences(tmp_path):
     a = load_image(str(_series(tmp_path, "a", ConvolutionKernel="B30f", Exposure=100)))
-    with pytest.raises(ValueError, match="image sizes"):
+    with pytest.raises(ValueError, match="image size"):
         a.append(load_image(str(_series(tmp_path, "small", size=16))))
-    with pytest.raises(ValueError, match="pixel sizes"):
+    with pytest.raises(ValueError, match="pixel size"):
         a.append(load_image(str(_series(tmp_path, "coarse", psize=1.5))))
     other = load_image(str(_series(tmp_path, "c", thickness=2.0, ConvolutionKernel="B70f", Exposure=200)))
     _, warnings = a.append(other)

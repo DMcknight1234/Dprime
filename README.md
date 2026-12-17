@@ -26,7 +26,7 @@ One tab per analysis module (NPS, TTF). Each tab: **controls | image with ROIs |
   series you are asked which one to load. Large series show a cancellable progress dialog.
 * **Several series** (e.g. repeat scans of the phantom for more averages): *Add images…* / *Add folder…*
   (or *File ▸ Add…*) adds a series to the loaded ones, keeping the ROIs and parameters; a folder with
-  several series lets you tick the ones to load. Series must have the same matrix and pixel size; a
+  several series offers them all ticked (untick any you don't want). Series must have the same matrix and pixel size; a
   warning appears if kernel, kVp, reconstruction FOV, slice thickness or exposure differ.
 * **Slices**: the slider under the image (or `PgUp`/`PgDown`) scrolls through all slices; its label shows
   the series and slice. In *Series and slices to measure*, tick the series to include and set each one's

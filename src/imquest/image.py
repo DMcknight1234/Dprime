@@ -142,13 +142,14 @@ class LoadedImage:
         Raises ``ValueError`` if the matrix or pixel size differ (the ROIs and the NPS normalisation would
         not be valid for both).
         """
+        name = f"'{other.segments[0].description or other.segments[0].uid}'"
         if other.shape != self.shape:
-            raise ValueError(f"cannot combine series with different image sizes "
-                             f"({self.shape[1]}×{self.shape[0]} and {other.shape[1]}×{other.shape[0]} px)")
+            raise ValueError(f"cannot add series {name}: its image size ({other.shape[1]}×{other.shape[0]} px) "
+                             f"differs from the loaded series ({self.shape[1]}×{self.shape[0]} px)")
         for a, b in zip(self.psize, other.psize):
             if abs(a - b) > PIXEL_TOLERANCE * max(a, b):
-                raise ValueError(f"cannot combine series with different pixel sizes "
-                                 f"({self.psize[0]:.3f} and {other.psize[0]:.3f} mm)")
+                raise ValueError(f"cannot add series {name}: its pixel size ({other.psize[0]:.3f} mm) differs "
+                                 f"from the loaded series ({self.psize[0]:.3f} mm)")
         known = {s.uid for s in self.segments}
         dup = [s.uid for s in other.segments if s.uid in known]
         if dup:

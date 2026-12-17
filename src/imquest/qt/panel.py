@@ -94,13 +94,13 @@ class SeriesChooser(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Choose series")
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("These images contain several series. Tick the ones to load; their slices are "
-                             "pooled, e.g. repeated scans of the same phantom."))
+        lay.addWidget(QLabel("These images contain several series. All are ticked; untick any you don't want. "
+                             "Their slices are pooled, e.g. repeated scans of the same phantom."))
         self.list = QListWidget()
         for k, s in enumerate(series):
             item = QListWidgetItem(s.label())
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if k == 0 else Qt.CheckState.Unchecked)
+            item.setCheckState(Qt.CheckState.Checked)            # all series selected by default
             item.setData(Qt.ItemDataRole.UserRole, s.uid)
             self.list.addItem(item)
         lay.addWidget(self.list)

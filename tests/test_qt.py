@@ -345,7 +345,7 @@ def test_add_series_errors_and_warnings(window, demo, tmp_path):
     small.mkdir()
     write_dicom_slice(small / "a.dcm", np.zeros((64, 64)), 0.7, series_uid="1.2.9")
     assert not p.load_paths([str(small)], append=True)
-    assert "image sizes" in p.banner.text() and p.image.n_series == 1           # old images kept
+    assert "image size" in p.banner.text() and p.image.n_series == 1           # old images kept
     assert not p.load_paths([str(demo["nps"])], append=True) and "already loaded" in p.banner.text()
     other = tmp_path / "kernel"
     other.mkdir()
@@ -502,3 +502,18 @@ def test_nps_zero_padding_parameter(window, demo):
     w.setValue(128)
     res = p.run()
     assert res is not None and res.data.nps_2d.shape == (128, 128)
+
+
+
+def test_series_chooser_selects_all_by_default(qapp, demo, tmp_path):
+    import shutil
+    from imquest.io import scan_series
+    from imquest.qt.panel import SeriesChooser
+    both = tmp_path / "both"
+    shutil.copytree(demo["nps"], both / "a")
+    shutil.copytree(demo["nps_repeat"], both / "b")
+    series = scan_series(both)
+    dlg = SeriesChooser(series)
+    assert dlg.uids() == [s.uid for s in series]                  # every series ticked
+    dlg.list.item(0).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.CheckState.Unchecked)
+    assert dlg.uids() == [series[1].uid]
