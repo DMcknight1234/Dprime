@@ -487,3 +487,18 @@ def test_several_ttf_rois(window, demo, tmp_path):
     assert p._circles[1].name == "Rod 1" and p._circles[1].color == "#1fb5e8"       # lowest free name, freed colour
     p.clear_rois()
     assert p._circles == [] and p.roi_list.count() == 0
+
+
+
+def test_nps_zero_padding_parameter(window, demo):
+    from PySide6.QtWidgets import QSpinBox
+    p = window.panels[0]
+    p.load_path(str(demo["nps"]))
+    w = p.form.widget("zero_pad")
+    assert isinstance(w, QSpinBox) and w.value() == 256 and w.suffix() == " px" and not p.form.is_advanced("zero_pad")
+    p._double_clicked(200, 200)
+    w.setValue(32)                                                # smaller than the 64 px ROI
+    assert p.run() is None and "at least the ROI size" in p.banner.text()
+    w.setValue(128)
+    res = p.run()
+    assert res is not None and res.data.nps_2d.shape == (128, 128)

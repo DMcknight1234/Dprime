@@ -190,3 +190,50 @@ def test_measure_ttf_signed_contrast():
     assert bright.contrast == pytest.approx(100, rel=0.02) and dark.contrast == pytest.approx(-100, rel=0.02)
     assert dark.f50 == pytest.approx(bright.f50, rel=0.01)                 # the TTF does not depend on the sign
     assert dark.stats["cnr"] == pytest.approx(bright.stats["cnr"], rel=0.01) and dark.stats["cnr"] > 0
+
+
+def _correlated_stack(n=20, size=256, ps=0.7, seed=0):
+    f = np.linspace(0, 1 / ps, 400)
+    src = NPS.from_radial(f, f * np.exp(-(f / 0.35) ** 2), noise=15.0)
+    rng = np.random.default_rng(seed)
+    return np.stack([src.correlated_noise(ps, (size, size), "radial", rng) for _ in range(n)]), ps
+
+
+def test_zero_padding_preserves_variance_and_refines_frequency():
+    imgs, ps = _correlated_stack()
+    rois = [(0, 0, 64, 64), (128, 0, 64, 64), (0, 128, 64, 64), (128, 128, 64, 64)]
+    plain = measure_nps(imgs, rois, ps)
+    padded = measure_nps(imgs, rois, ps, pad=256)
+    assert padded.nps_2d.shape == (256, 256) and padded.settings["transform_size"] == (256, 256)
+    assert padded.stats["df"] == pytest.approx(1 / (256 * ps)) and plain.stats["df"] == pytest.approx(1 / (64 * ps))
+    assert padded.f.size == 4 * plain.f.size                                   # rings one padded step wide
+    for n in (plain, padded):                                                  # ∬NPS = variance, exactly
+        volume = n.nps_2d.sum() * (n.fx[1] - n.fx[0]) * (n.fy[1] - n.fy[0])
+        assert volume == pytest.approx(n.noise ** 2, rel=1e-9)
+    assert padded.noise == plain.noise
+    assert abs(padded.fpeak - 0.35 / np.sqrt(2)) < 0.01                       # true peak 0.247 mm⁻¹
+    same = measure_nps(imgs, rois, ps, pad=64)                                 # padding = ROI size: none
+    np.testing.assert_allclose(same.nps_2d, plain.nps_2d)
+    with pytest.raises(ValueError, match="at least the ROI size"):
+        measure_nps(imgs, rois, ps, pad=32)
+
+
+def test_zero_padding_keeps_the_white_noise_level():
+    rng = np.random.default_rng(1)
+    nps = measure_nps(rng.normal(0, 10, (30, 128, 128)), [(0, 0, 64, 64), (64, 64, 64, 64)], 0.5, pad=256)
+    level = nps.nps[nps.f >= 0.1]
+    assert np.mean(level) == pytest.approx(100 * 0.5 * 0.5, rel=0.02)         # sigma² · px · py, unchanged
+    # the quadratic surface fit removes some power within ~1.5 ROI-frequency steps of zero (here < 0.1 /mm)
+    assert np.mean(nps.nps[nps.f < 0.1]) < 0.8 * np.mean(level)
+
+
+def test_quadratic_background_is_removed_exactly():
+    imgs, ps = _correlated_stack(n=6)
+    y, x = np.mgrid[0:256, 0:256]
+    surface = 40 + 0.3 * x - 0.2 * y + 0.004 * (x - 128) ** 2 + 0.002 * x * y - 0.003 * (y - 90) ** 2
+    rois = [(10, 20, 64, 64), (150, 140, 64, 64)]
+    clean = measure_nps(imgs, rois, ps, pad=256)
+    trended = measure_nps(imgs + surface, rois, ps, pad=256)
+    np.testing.assert_allclose(trended.nps, clean.nps, rtol=1e-6)
+    assert trended.noise == pytest.approx(clean.noise, rel=1e-9)
+    assert measure_nps(surface[None], rois, ps).noise < 1e-9                   # a pure quadratic leaves nothing

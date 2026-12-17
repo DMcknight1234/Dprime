@@ -404,3 +404,19 @@ def test_pixel_size_comes_from_the_dicom_header(tmp_path):
     v = {x.label: x.text() for x in res.values}
     assert v["Pixel size"] == "0.5×0.5" and v["Nyquist frequency"] == "1.000"
     assert res.data.nps.mean() == pytest.approx(100 * 0.5 * 0.5, rel=0.1)   # white noise: sigma^2 * px * py
+
+
+
+def test_nps_module_zero_padding(demo):
+    m, img = get("nps"), load_image(str(demo["nps"]))
+    p = m.default_params(img)
+    assert p.zero_pad == 256 and "zero_pad" in m.Params.model_fields
+    res = m.run(img, [m.new_roi(img, p, 200, 200)], p)
+    v = {x.label: x.text() for x in res.values}
+    assert v["Zero padding"] == "256×256" and v["Frequency step"] == f"{1 / (256 * 0.7):.4f}"
+    assert v["Background removal"] == "2nd-order surface per ROI"
+    big = p.model_copy(update={"roi_size": 256})
+    same = m.run(img, [m.new_roi(img, big, 256, 256)], big)
+    assert {x.label: x.text() for x in same.values}["Zero padding"] == "none (= ROI size)"
+    with pytest.raises(ValueError, match="at least the ROI size"):
+        m.run(img, [m.new_roi(img, big, 256, 256)], p.model_copy(update={"roi_size": 256, "zero_pad": 128}))

@@ -32,7 +32,7 @@ def _load(a):
 
 def _cmd_nps(a) -> None:
     img, idx = _load(a)
-    nps = measure_nps(img.volume[idx], [_floats(r) for r in a.roi], img.psize,
+    nps = measure_nps(img.volume[idx], [_floats(r) for r in a.roi], img.psize, pad=a.zero_pad,
                       slice_thickness=img.slice_thickness, series_uid=img.series_uid,
                       slices=tuple(int(i) for i in idx))
     nps.save(a.out)
@@ -74,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     common(sp)
     sp.add_argument("--roi", action="append", required=True, metavar="X,Y,W,H",
                     help="ROI in pixels (repeatable)")
+    sp.add_argument("--zero-pad", type=int, default=256,
+                    help="zero-padded transform size in px, >= the ROI size (default 256; = ROI size: no padding)")
     sp.set_defaults(func=_cmd_nps)
 
     sp = sub.add_parser("ttf", help="measure the in-plane TTF of a rod insert (Chen et al. 2014)")

@@ -100,6 +100,11 @@ def test_cli_pools_several_folders(tmp_path, capsys):
     assert main(["nps", str(d["nps"]), str(d["nps_repeat"]), *rois, "--z-range=-5,5",
                  "--out", str(tmp_path / "n.npz")]) == 0
     assert json.loads(capsys.readouterr().out)["roi_samples"] == 2 * 4 * 2       # ROIs x slices in range x scans
+    from imquest import NPS
+    assert NPS.load(tmp_path / "n.npz").nps_2d.shape == (256, 256)                # default zero padding
+    assert main(["nps", str(d["nps"]), *rois, "--zero-pad", "64", "--out", str(tmp_path / "m.npz")]) == 0
+    assert NPS.load(tmp_path / "m.npz").nps_2d.shape == (64, 64)
+    capsys.readouterr()
     cx, cy = d["truth"]["rod_center_px"]
     assert main(["ttf", str(d["ttf"]), str(d["ttf_repeat"]), "--center", f"{cx:.0f},{cy:.0f}",
                  "--rod-diameter", "25.4", "--out", str(tmp_path / "t.npz")]) == 0

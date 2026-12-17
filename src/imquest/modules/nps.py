@@ -12,6 +12,11 @@ from .base import AnalysisModule, Marker, ModuleResult, Plot, ROIKind, Series, V
 class NPSParams(BaseModel):
     roi_size: int = Field(64, title="ROI size", ge=8, le=1024, json_schema_extra={"unit": "px"},
                           description="Side length of the square ROIs")
+    zero_pad: int = Field(256, title="Zero padding", ge=8, le=2048, json_schema_extra={"unit": "px"},
+                          description="Each background-subtracted ROI is padded with zeros to this size before the "
+                                      "Fourier transform, which samples the spectrum more finely (it adds no "
+                                      "information). Must be at least the ROI size; equal to the ROI size means "
+                                      "no padding.")
 
 
 class NPSModule(AnalysisModule):
@@ -38,9 +43,12 @@ class NPSModule(AnalysisModule):
     def run(self, image, rois, params, slices=None) -> ModuleResult:
         if not rois:
             raise ValueError("place at least one ROI on the image")
+        size = max(max(r[2], r[3]) for r in rois)
+        if params.zero_pad < size:
+            raise ValueError(f"the zero padding ({params.zero_pad} px) must be at least the ROI size ({size} px)")
         idx = image.resolve(slices)
         nps = measure_nps(image.volume[idx].astype(float), rois, image.psize,                # from the DICOM header
-                          slice_thickness=image.slice_thickness, series_uid=image.series_uid,
+                          pad=params.zero_pad, slice_thickness=image.slice_thickness, series_uid=image.series_uid,
                           slices=tuple(int(i) for i in idx))
         px, py = nps.psize
         w, h = nps.settings["roi_size"]
@@ -54,6 +62,10 @@ class NPSModule(AnalysisModule):
             Value("ROI samples (ROIs × slices)", f"{nps.stats['n_rois']} (TG-233 target: 100)"
                   if nps.stats["n_rois"] < 100 else nps.stats["n_rois"]),
             Value("ROI size", f"{w}×{h}", "px"),
+            Value("Zero padding", "none (= ROI size)" if nps.settings["transform_size"] == (w, h)
+                  else "{}×{}".format(*nps.settings["transform_size"]), "px"),
+            Value("Frequency step", nps.stats["df"], "1/mm", ".4f"),
+            Value("Background removal", "2nd-order surface per ROI"),
             Value("Pixel size", f"{px:.4g}×{py:.4g}", "mm"),
             Value("Nyquist frequency", nyq, "1/mm"),
             *slice_values(image, idx),

@@ -72,9 +72,10 @@ its repeat; on the TTF tab, double-click near pixel (258, 249).
 
 ## NPS method
 
-`measure_nps` detrends each ROI with a 2-D quadratic, ensemble-averages |DFT|² over every ROI on every
-selected slice (of every series), normalises so that ∫NPS = variance, radially averages up to Nyquist and
-reports f_peak and f_av as in TG-233 Eqs. 4–5. See [`docs/NPS_METHOD.md`](docs/NPS_METHOD.md) for the
+`measure_nps` subtracts a least-squares 2-D second-order surface from each ROI, zero pads it (*Zero
+padding*, default 256 px, at least the ROI size), ensemble-averages |DFT|² over every ROI on every selected
+slice (of every series), normalises by the ROI's pixel count so that ∬NPS = variance, radially averages in
+rings one padded frequency step wide up to Nyquist, and reports f_peak and f_av as in TG-233 Eqs. 4–5. See [`docs/NPS_METHOD.md`](docs/NPS_METHOD.md) for the
 step-by-step algorithm and a comparison with TG-233 and Boedeker et al. (2007).
 
 ## TTF method
@@ -159,7 +160,7 @@ print(det.dprime, det.auc)
 
 ## CLI
 
-    imquest nps   DICOM_DIR [DICOM_DIR ...] --roi 100,100,64,64 --roi 300,100,64,64 --out nps.npz
+    imquest nps   DICOM_DIR [DICOM_DIR ...] --roi 100,100,64,64 --roi 300,100,64,64 [--zero-pad 256] --out nps.npz
     imquest ttf   DICOM_DIR [DICOM_DIR ...] --center 256,240 --rod-diameter 25.4 --out ttf.npz
 
 Give several folders (repeat scans) to pool their slices; `--z-range=-45,0` selects slices by z in every
