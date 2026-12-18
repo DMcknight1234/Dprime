@@ -539,7 +539,7 @@ def test_dprime_task_tab(window, demo, tmp_path):
     p.rename_circle(1, "Air")
     p.run()
     assert [e.name for e in window.store.ttfs] == ["Rod 1", "Air"]
-    assert dp.ttf_table.rowCount() == 2 and dp.banner.isHidden()
+    assert dp.ttf_table.rowCount() == 2 and "NPS" in dp.banner.text() and not dp.banner.text().startswith("✖")
     tasks = dp.tasks()
     assert [t.contrast for _, t in tasks] == pytest.approx([e.ttf.contrast for e in window.store.ttfs])
     assert tasks[1][1].contrast == pytest.approx(-1000, rel=0.02)
@@ -570,7 +570,7 @@ def test_dprime_task_tab(window, demo, tmp_path):
     dp.form.widget("grid_size").setValue(50)                 # 50 × 0.05 mm = 2.5 mm < 5 mm task
     assert not dp.banner.isHidden() and dp.banner.text().startswith("✖")
     dp.form.widget("grid_size").setValue(0)
-    assert dp.banner.isHidden()
+    assert not dp.banner.text().startswith("✖")
     # a saved TTF loads from file, keeping its name; a bad file shows an error
     path = tmp_path / "saved.npz"
     window.store.ttfs[0].ttf.save(path)
@@ -584,3 +584,52 @@ def test_dprime_task_tab(window, demo, tmp_path):
     dp.ttf_table.setCurrentCell(2, 1)
     dp.remove_selected()
     assert len(window.store.ttfs) == 2 and dp.ttf_table.rowCount() == 2
+
+
+def test_dprime_with_nps(window, demo, tmp_path):
+    from imquest.dprime import dprime
+    dp = window.dprime
+    n = window.panels[0]
+    assert n.load_path(str(demo["nps"]))
+    n._double_clicked(256, 256)
+    n.run()
+    assert [e.name for e in window.store.npss] == ["NPS 1"] and dp.nps_table.rowCount() == 1
+    t = window.panels[1]
+    t.load_path(str(demo["ttf"]))
+    t._double_clicked(258, 249)
+    t.run()
+    assert dp.result_table.rowCount() == 1 and dp.banner.isHidden()
+    e, ne, task, r = dp.results[0]
+    assert r.dprime == pytest.approx(dprime(task, e.ttf, ne.nps).dprime)
+    assert float(dp.result_table.item(0, 5).text()) == pytest.approx(r.dprime, abs=0.006)
+    assert r.grid == ne.nps.nps_2d.shape
+    # d′ scales with contrast and roughly with task diameter
+    d0 = r.dprime
+    dp.set_contrast(e.id, 2 * task.contrast)
+    assert dp.results[0][3].dprime == pytest.approx(2 * d0, rel=1e-3)   # box rounds to 0.1 HU
+    dp.reset_contrasts()
+    dp.form.widget("diameter").setValue(10.0)
+    assert dp.results[0][3].dprime > 1.5 * d0
+    dp.form.widget("diameter").setValue(5.0)
+    # the spectrum plot uses the NPS grid
+    xs = dp.spectrum_plot.getPlotItem().listDataItems()[0].xData
+    fx = ne.nps.fx
+    assert np.allclose(xs, fx[fx >= 0])
+    # every TTF × NPS: a second NPS (renamed) gives two rows
+    n.run()
+    assert len(window.store.npss) == 2
+    dp.nps_table.item(1, 1).setText("Repeat")
+    assert window.store.npss[1].name == "Repeat"
+    assert [(a.name, b.name) for a, b, *_ in dp.results] == [(e.name, "NPS 1"), (e.name, "Repeat")]
+    dp.set_nps_used(window.store.npss[0].id, False)
+    assert dp.result_table.rowCount() == 1
+    # export, then save/load an NPS file round trip into the list
+    assert dp.export_to(str(tmp_path / "d.csv"))
+    lines = (tmp_path / "d.csv").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and lines[0].endswith("d'")
+    ne.nps.save(tmp_path / "n.npz")
+    assert dp.load_nps_file(str(tmp_path / "n.npz"))
+    assert window.store.npss[-1].source == "file" and dp.result_table.rowCount() == 2
+    dp.nps_table.setCurrentCell(2, 1)
+    dp.remove_selected_nps()
+    assert len(window.store.npss) == 2

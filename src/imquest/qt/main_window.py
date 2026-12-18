@@ -113,6 +113,10 @@ class MainWindow(QMainWindow):
         action(p)
 
     def _measured(self, panel: ModulePanel, result) -> None:
+        if panel.module.name == "nps":
+            e = self.store.add_measured_nps(result, panel.image)
+            if e is not None:
+                self.statusBar().showMessage(f"NPS measured; added to the d′ tab as {e.name}")
         if panel.module.name == "ttf":
             added = self.store.add_measured(result, panel.image)
             if added:
@@ -140,6 +144,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("last_dir", d)
         for p in self.panels:
             p.start_dir = d
+        self.dprime.start_dir = d
 
     def _about(self) -> None:
         QMessageBox.about(self, "About imquest",

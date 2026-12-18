@@ -161,3 +161,49 @@ def test_ttf_save_load_round_trip_without_pickle(tmp_path):
     u = TTF.load(tmp_path / "a.npz")
     assert u.name == "Air" and u.contrast == -950 and u.stats["n_slices"] == 3
     assert np.allclose(u.ttf, t.ttf)
+
+
+def _white_nps(ps=0.5, n=256, level=25.0):
+    from imquest._fft import fft_frequency
+    fx = fft_frequency(ps, n)
+    return NPS(f=np.array([0, 1.0]), nps=np.array([level, level]), noise=1.0, psize=(ps, ps),
+               fx=fx, fy=fx, nps_2d=np.full((n, n), level))
+
+
+def test_npw_dprime_matches_the_band_limited_integral():
+    """White NPS, TTF = 1: d′² = ∬_square |T|² df / NPS, with T the exact (Bessel) disk spectrum."""
+    from scipy.special import j1
+    from imquest.dprime import dprime
+    from imquest.task import TaskSpec
+    nps = _white_nps()
+    ttf = TTF(f=np.linspace(0, 5, 501), ttf=np.ones(501), psize=0.5)
+    g = np.linspace(-1, 1, 2001)
+    F = np.hypot(*np.meshgrid(g, g))
+    for D, tol in ((1, 0.01), (5, 0.003), (10, 0.002)):
+        a = np.pi * D * np.maximum(F, 1e-12)
+        T = 10 * np.pi * D ** 2 / 4 * 2 * j1(a) / a
+        exact = np.sqrt((T ** 2).sum() * (g[1] - g[0]) ** 2 / 25.0)
+        r = dprime(TaskSpec(diameter=D, contrast=10), ttf, nps)
+        assert r.dprime == pytest.approx(exact, rel=tol)
+        assert r.grid == (256, 256)
+
+
+def test_dprime_ttf_is_zero_beyond_its_range_and_sign_free():
+    from imquest.dprime import dprime, ttf_2d
+    from imquest.task import TaskSpec
+    nps = _white_nps()
+    short = TTF(f=np.linspace(0, 0.3, 31), ttf=np.ones(31), psize=0.5)
+    T2 = ttf_2d(short, nps.fx, nps.fy)
+    F = np.hypot(*np.meshgrid(nps.fx, nps.fy))
+    assert np.all(T2[F > 0.3 + 1e-9] == 0) and np.all(T2[F <= 0.3] == 1)
+    full = TTF(f=np.linspace(0, 5, 501), ttf=np.ones(501), psize=0.5)
+    t = TaskSpec(diameter=1, contrast=10)
+    assert dprime(t, short, nps).dprime < dprime(t, full, nps).dprime
+    neg = TaskSpec(diameter=1, contrast=-10)
+    assert dprime(neg, full, nps).dprime == pytest.approx(dprime(t, full, nps).dprime)
+    # d′ ∝ contrast, ∝ 1/√NPS
+    assert dprime(TaskSpec(diameter=5, contrast=20), full, nps).dprime == pytest.approx(
+        2 * dprime(TaskSpec(diameter=5, contrast=10), full, nps).dprime)
+    assert dprime(t, full, _white_nps(level=100)).dprime == pytest.approx(dprime(t, full, nps).dprime / 2)
+    with pytest.raises(ValueError, match="2-D"):
+        dprime(t, full, NPS(f=np.array([0, 1.0]), nps=np.array([1.0, 1.0]), noise=1))

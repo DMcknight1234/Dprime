@@ -110,15 +110,17 @@ percent error against the true TTF up to Nyquist (Chen Eq. 4), mean ± SD over 2
 Noise-free: f50 0.3128 vs 0.3123 mm⁻¹ true, error 0.2 %. A rod drifting 0.3 px per slice (8 slices, CNR 5):
 error 3.2 % with per-slice centres, 12.0 % with a single mean centre.
 
-## d′ (detectability) — in progress
+## d′ (detectability)
 
-The **d′** tab collects inputs for a non-prewhitening detectability index (TG-233 §2.2.4). Built so far,
-step 1, the task function:
+The **d′** tab computes a non-prewhitening (NPW) detectability index (TG-233 §2.2.4, Eq. 10) for every
+ticked TTF with every ticked NPS.
 
 * **TTFs.** Every TTF measured on the TTF tab is added automatically (one per ROI, named after it); saved
-  TTF files (`.npz`, written by *Export results…*) can be loaded. Tick one or more; each gets its own task.
+  TTF files (`.npz`, written by *Export results…*) can be loaded. Each ticked TTF gets its own task.
+* **NPSs.** Every NPS measured on the NPS tab is added automatically ("NPS 1", "NPS 2", …; double-click to
+  rename); saved NPS files can be loaded if they contain the 2-D NPS.
 * **Contrast.** Each task takes its TTF's measured rod contrast, which can be overridden (*Reset contrasts*
-  goes back).
+  goes back). The sign does not affect d′.
 * **Task.** Diameter (default 5 mm), shape (circular), profile: `rect` (uniform, sharp edge) or `designer`,
   c(r) = C·(1 − (2r/D)²)ⁿ with n editable (default 1, TG-233's recommendation). FWHM = D·√(1 − 0.5^(1/n)).
 * **Grid (advanced).** The task is drawn with a hard edge on a 0.05 mm grid. By default its spectrum is
@@ -126,12 +128,23 @@ step 1, the task function:
   of view, no interpolation). A grid size N instead draws it on an N × N grid and linearly interpolates its
   spectrum onto the NPS frequencies (imQuest uses N = 300, a 15 mm field).
 
-Plots: the task image, its contrast profile, and |T(f)| with |T(f)|·TTF(f) (dashed). Until the NPS step
-exists they use a 256-point frequency grid at the TTF's pixel size.
+**Calculation.** On the measured 2-D NPS's own grid (its zero-padded size, the whole square up to Nyquist
+along each axis):
 
-Planned: choosing the NPS; d′ integrated over the NPS's own 2-D grid (the whole square up to Nyquist), with
-the 1-D TTF rebuilt in 2-D assuming isotropy; then the NPWE / NPWi / NPWEi observers (eye filter, internal
-noise).
+    d′² = [Σ |T|² TTF² Δf]² / Σ |T|² TTF² NPS Δf
+
+T is the task spectrum at the NPS frequencies; the TTF is the measured radial TTF rebuilt in 2-D assuming
+isotropy, TTF(√(fx² + fy²)), linearly interpolated and **zero beyond its last measured frequency**; the NPS
+is used exactly as measured (not radially averaged). Δf is the area of one frequency cell. No warning is
+given if the TTF and NPS come from different scans. Check: with a white NPS and TTF = 1 the result matches
+the exact (Bessel) disk spectrum integrated over the same square to within 0.5 % for a 1 mm task and
+0.1 % for 5 mm (`tests/test_core.py`).
+
+Results: a table of d′ for each TTF × NPS pair (hover for the signal and noise integrals), a tasks table,
+plots of the task (on the first ticked NPS's frequency axis, with |T|·TTF dashed), contrast profile and
+radial NPS, and *Export d′ results…* to CSV.
+
+Planned: NPWE / NPWi / NPWEi observers (eye filter, internal noise).
 
 ## Architecture
 
