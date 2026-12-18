@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from ..dprime import EYE_PRESETS, DprimeResult, ObserverParams, TaskParams, dprime
 from ..task import TaskSpec
 from .panel import ROI_COLORS, ModulePanel
-from .paramform import ParamForm, compact, with_unit
+from .paramform import ParamForm, with_unit
 from .session import Entry, SessionStore, TTFEntry
 from .theme import DARK, Theme
 
