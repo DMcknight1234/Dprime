@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 from ..dprime import EYE_PRESETS, DprimeResult, ObserverParams, TaskParams, dprime
 from ..task import TaskSpec
 from .panel import ROI_COLORS, ModulePanel
-from .paramform import ParamForm
+from .paramform import ParamForm, compact, with_unit
 from .session import Entry, SessionStore, TTFEntry
 from .theme import DARK, Theme
 
@@ -40,8 +40,8 @@ class DprimePanel(QWidget):
     tasksChanged = Signal()
     resultsChanged = Signal()
 
-    COLS = ("", "TTF", "Source", "Measured contrast", "Task contrast")
-    NPS_COLS = ("", "NPS", "Source", "Noise", "Pixel size", "Grid")
+    COLS = ("", "TTF", "Source", "Measured contrast (HU)", "Task contrast (HU)")
+    NPS_COLS = ("", "NPS", "Source", "Noise (HU)", "Pixel size (mm)", "Grid")
     RESULT_COLS = ("TTF", "NPS", "Contrast (HU)", "Task", "Observer", "d′")
 
     def __init__(self, store: SessionStore, theme: Theme = DARK, parent=None):
@@ -177,7 +177,7 @@ class DprimePanel(QWidget):
         for key, text in (("NPW", "NPW: non-prewhitening matched filter"),
                           ("NPWE", "NPWE: NPW with an eye filter")):
             self.observer_combo.addItem(text, key)
-        form.addRow("Model", self.observer_combo)
+        form.addRow("Model", with_unit(self.observer_combo))
 
         self.eye_box = QWidget()
         ef = QFormLayout(self.eye_box)
@@ -187,11 +187,15 @@ class DprimePanel(QWidget):
         for key, p in EYE_PRESETS.items():
             self.eye_combo.addItem(p["label"], key)
             self.eye_combo.setItemData(self.eye_combo.count() - 1, p["note"], Qt.ItemDataRole.ToolTipRole)
-        ef.addRow("Eye filter", self.eye_combo)
+        ef.addRow("Eye filter", with_unit(self.eye_combo))
         self.equation = QLabel()
         self.equation.setObjectName("equation")
         self.equation.setTextFormat(Qt.TextFormat.RichText)
         self.equation.setWordWrap(True)
+        f = self.equation.font()
+        f.setPointSizeF(f.pointSizeF() * 1.35)
+        self.equation.setFont(f)
+        self.equation.setContentsMargins(0, 6, 0, 6)
         ef.addRow(self.equation)
         self.eye_spins: dict[str, QDoubleSpinBox] = {}
         for name, tip, dec in (("n", "Low-frequency exponent: larger n suppresses low frequencies more", 3),
@@ -205,22 +209,21 @@ class DprimePanel(QWidget):
             sp.setKeyboardTracking(False)
             sp.setToolTip(tip + ". Editable with the Custom eye filter")
             self.eye_spins[name] = sp
-            ef.addRow(name, sp)
+            ef.addRow(name, with_unit(sp))
         self.view_spins: dict[str, QDoubleSpinBox] = {}
         for name, label, unit, val, dec, tip in (
                 ("pixel_pitch", "Display pixel pitch", "mm", 0.2, 3, "Size of one display pixel"),
-                ("zoom", "Zoom", "×", 3.0, 2, "Display pixels per image pixel"),
+                ("zoom", "Zoom", "", 3.0, 2, "Display pixels per image pixel"),
                 ("distance", "Viewing distance", "mm", 500.0, 0, "Eye-to-screen distance")):
             sp = QDoubleSpinBox()
             sp.setObjectName(name)
             sp.setDecimals(dec)
             sp.setRange(10.0 ** -dec, 5000)
             sp.setValue(val)
-            sp.setSuffix(f" {unit}")
             sp.setKeyboardTracking(False)
             sp.setToolTip(tip)
             self.view_spins[name] = sp
-            ef.addRow(label, sp)
+            ef.addRow(label, with_unit(sp, unit))
         self.peak_label = QLabel()
         self.peak_label.setObjectName("muted")
         self.peak_label.setWordWrap(True)
@@ -277,18 +280,9 @@ class DprimePanel(QWidget):
         o = self.observer_params()
         n, c, a = o.constants()
         self.equation.setText(
-            "E(ρ) = ρ<sup>n</sup> · exp(−c · ρ<sup>a</sup>)"
-            f" = ρ<sup>{n:g}</sup> · exp(−{c:.4g} · ρ<sup>{a:g}</sup>)<br>"
-            "ρ = f · R · π / (180 · M),  M = pitch × zoom / image pixel size<br>"
-            "<small>ρ in cycles/degree, f in mm⁻¹, R = viewing distance (mm). "
-            "Normalised to a peak of 1; d′ uses E² in the signal term and E⁴ in the noise term.</small>")
-        text = f"Peak at {o.peak_cpd():.2f} cycles/degree"
-        npss = self.used_npss() if hasattr(self, "nps_table") else []
-        if npss:
-            ps = float(npss[0].nps.psize[0])
-            text += (f" = {o.peak_mm(ps):.3f} mm⁻¹ for {npss[0].name} ({ps:.3g} mm pixels, display "
-                     f"magnification {o.magnification(ps):.2f}, Nyquist {0.5 / ps:.3f} mm⁻¹)")
-        self.peak_label.setText(text + ".")
+            "E(ρ) = ρ<sup>n</sup> · exp(−c · ρ<sup>a</sup>)<br>"
+            f"&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;= ρ<sup>{n:g}</sup> · exp(−{c:.4g} · ρ<sup>{a:g}</sup>)")
+        self.peak_label.setText(f"Peak: {o.peak_cpd():.2f} cycles/degree")
 
     def _build_results(self) -> QWidget:
         w = QWidget()
@@ -410,7 +404,7 @@ class DprimePanel(QWidget):
             t.setItem(i, 1, name)
             grid = "—" if n.nps_2d is None else f"{n.nps_2d.shape[1]}×{n.nps_2d.shape[0]}"
             for j, v in ((2, e.detail if e.source == "measured" else Path(e.detail).name),
-                         (3, f"{n.noise:.2f} HU"), (4, f"{n.psize[0]:.3g} mm"), (5, grid)):
+                         (3, f"{n.noise:.2f}"), (4, f"{n.psize[0]:.3g}"), (5, grid)):
                 item = QTableWidgetItem(v)
                 item.setFlags(ro)
                 if j == 2:
@@ -479,13 +473,12 @@ class DprimePanel(QWidget):
             src = QTableWidgetItem(e.detail if e.source == "measured" else Path(e.detail).name)
             src.setToolTip(e.detail)
             t.setItem(i, 2, src)
-            meas = QTableWidgetItem(f"{e.ttf.contrast:.1f} HU" if np.isfinite(e.ttf.contrast) else "unknown")
+            meas = QTableWidgetItem(f"{e.ttf.contrast:.1f}" if np.isfinite(e.ttf.contrast) else "unknown")
             meas.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             t.setItem(i, 3, meas)
             spin = QDoubleSpinBox()
             spin.setRange(-5000, 5000)
             spin.setDecimals(1)
-            spin.setSuffix(" HU")
             spin.setKeyboardTracking(False)
             spin.setValue(ch["contrast"])
             spin.setEnabled(ch["use"])

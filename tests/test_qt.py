@@ -40,7 +40,7 @@ def test_paramform_is_built_from_the_schema(qapp):
     f = ParamForm(NPSParams)
     size = f.widget("roi_size")
     assert isinstance(size, QSpinBox) and (size.minimum(), size.maximum(), size.value()) == (8, 1024, 64)
-    assert size.suffix() == " px"
+    assert size.suffix() == "" and size.unit_label == "px"
     assert not any("pixel" in name for name in f.values())          # pixel size is not user-editable
     assert f.advanced_toggle.isHidden()                             # NPS has no advanced options
     tf = ParamForm(TTFParams)
@@ -58,7 +58,7 @@ def test_paramform_is_built_from_the_schema(qapp):
     f.set_values(roi_size=32)                                   # programmatic updates do not emit
     assert seen == ["roi_size"] and f.values()["roi_size"] == 32
     d = tf.widget("rod_diameter")
-    assert isinstance(d, QDoubleSpinBox) and d.minimum() > 0 and d.suffix() == " mm"   # gt bound respected
+    assert isinstance(d, QDoubleSpinBox) and d.minimum() > 0 and d.suffix() == "" and d.unit_label == "mm"   # unit beside the box
     advanced = {"upsample", "bin_fraction", "smooth_esf", "monotonic_tolerance", "hann_window"}
     assert {n for n in tf.values() if tf.is_advanced(n)} == advanced
     assert not tf.is_advanced("rod_diameter") and not tf.is_advanced("center_mode")
@@ -495,7 +495,7 @@ def test_nps_zero_padding_parameter(window, demo):
     p = window.panels[0]
     p.load_path(str(demo["nps"]))
     w = p.form.widget("zero_pad")
-    assert isinstance(w, QSpinBox) and w.value() == 256 and w.suffix() == " px" and not p.form.is_advanced("zero_pad")
+    assert isinstance(w, QSpinBox) and w.value() == 256 and w.unit_label == "px" and not p.form.is_advanced("zero_pad")
     p._double_clicked(200, 200)
     w.setValue(32)                                                # smaller than the 64 px ROI
     assert p.run() is None and "at least the ROI size" in p.banner.text()
@@ -651,7 +651,8 @@ def test_dprime_observer_controls(window, demo, tmp_path):
     assert not any(sp.isEnabled() for sp in dp.eye_spins.values())
     assert "NPWE observer (Eckstein 2003" in dp.summary.text()
     assert "ρ<sup>1.5</sup>" in dp.equation.text() and "0.98" in dp.equation.text()
-    assert "3.30 cycles/degree" in dp.peak_label.text() and "mm⁻¹ for NPS 1" in dp.peak_label.text()
+    assert dp.peak_label.text() == "Peak: 3.30 cycles/degree"
+    assert all(sp.suffix() == "" for sp in dp.view_spins.values()) and dp.view_spins["distance"].unit_label == "mm"
     r = dp.results[0][3]
     assert r.observer == "NPWE" and r.dprime < npw and dp.result_table.item(0, 4).text() == "NPWE"
     # switching preset updates the displayed constants and d′
@@ -676,3 +677,14 @@ def test_dprime_observer_controls(window, demo, tmp_path):
     assert dp.export_to(str(tmp_path / "d.csv"))
     head, row = (tmp_path / "d.csv").read_text(encoding="utf-8").splitlines()
     assert "eye filter" in head and "Eckstein 2003" in row and ",1000," in row
+
+
+def test_no_units_inside_entry_boxes(window):
+    """Units are labels beside entry boxes; numeric boxes are compact."""
+    from PySide6.QtWidgets import QAbstractSpinBox
+    window.show()
+    boxes = window.findChildren(QAbstractSpinBox)
+    assert boxes
+    for b in boxes:
+        assert not getattr(b, "suffix", lambda: "")(), b.objectName()
+        assert b.maximumWidth() <= 200, (b.objectName(), b.maximumWidth())

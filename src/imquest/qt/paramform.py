@@ -6,7 +6,8 @@ from typing import Any, Literal, get_args, get_origin
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QSpinBox, QToolButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QSpinBox,
+                               QToolButton,
                                QVBoxLayout, QWidget)
 
 
@@ -25,6 +26,36 @@ def _bounds(info: FieldInfo) -> tuple[float | None, float | None, bool, bool]:
     return lo, hi, lo_x, hi_x
 
 
+ENTRY_WIDTH = 96          # px: numeric entry boxes are this wide unless their text needs more
+
+
+def compact(w: QWidget, min_text: str = "") -> QWidget:
+    """Give an entry box a compact fixed width (combo boxes fit their longest item)."""
+    if isinstance(w, QComboBox):
+        w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+    elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+        fm = w.fontMetrics()
+        need = max(fm.horizontalAdvance(t) for t in (min_text or "0", w.specialValueText() or "0")) + 40
+        w.setFixedWidth(max(ENTRY_WIDTH, need))
+    return w
+
+
+def with_unit(w: QWidget, unit: str = "") -> QWidget:
+    """The entry box with its unit as a label to the right (not inside the box)."""
+    row = QWidget()
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(6)
+    lay.addWidget(compact(w))
+    if unit:
+        lab = QLabel(unit)
+        lab.setObjectName("unitLabel")
+        lay.addWidget(lab)
+    lay.addStretch(1)
+    w.unit_label = unit                  # for tests / introspection
+    return row
+
+
 class ParamForm(QWidget):
     """Form for a pydantic ``BaseModel`` subclass. ``changed(name)`` fires when the user edits a field."""
 
@@ -39,7 +70,7 @@ class ParamForm(QWidget):
         outer.setSpacing(2)
         main = QFormLayout()
         main.setContentsMargins(4, 4, 4, 4)
-        main.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        main.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         outer.addLayout(main)
         # fields marked json_schema_extra={"advanced": True} go in a collapsed "Advanced options" section
         self.advanced_toggle = QToolButton()
@@ -53,7 +84,7 @@ class ParamForm(QWidget):
         self.advanced_box = QWidget()
         adv = QFormLayout(self.advanced_box)
         adv.setContentsMargins(4, 0, 4, 4)
-        adv.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        adv.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.FieldsStayAtSizeHint)
         has_advanced = False
         for name, info in model_cls.model_fields.items():
             extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
@@ -64,7 +95,7 @@ class ParamForm(QWidget):
             if isinstance(w, QCheckBox):
                 layout.addRow(w)
             else:
-                layout.addRow((info.title or name) + ":", w)
+                layout.addRow((info.title or name) + ":", with_unit(w, extra.get("unit", "")))
             if info.description:
                 w.setToolTip(info.description)
         outer.addWidget(self.advanced_toggle)
@@ -98,7 +129,6 @@ class ParamForm(QWidget):
 
     def _make_widget(self, name: str, info: FieldInfo) -> QWidget:
         extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
-        unit = extra.get("unit", "")
         lo, hi, lo_x, hi_x = _bounds(info)
         default = info.default
         if get_origin(info.annotation) is Literal:
@@ -129,8 +159,6 @@ class ParamForm(QWidget):
             w.valueChanged.connect(lambda _v, n=name: self.changed.emit(n))
         else:
             raise TypeError(f"unsupported parameter type for {name!r}: {info.annotation}")
-        if unit and not isinstance(w, (QCheckBox, QComboBox)):
-            w.setSuffix(f" {unit}")
         if extra.get("special") and isinstance(w, (QSpinBox, QDoubleSpinBox)):
             w.setSpecialValueText(str(extra["special"]))      # shown instead of the minimum value
         w.setObjectName(f"param_{name}")

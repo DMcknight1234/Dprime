@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialog
 from ..image import LoadedImage, auto_window, compare_series, load_image
 from ..io import MultipleSeriesError, SeriesInfo
 from ..modules import AnalysisModule, CircleROI, ModuleResult, Plot, ROIKind
-from .paramform import ParamForm
+from .paramform import ParamForm, compact, with_unit
 from .theme import DARK, Theme
 from .viewer import VIEW_OFFSET, ImageViewer
 
@@ -227,12 +227,11 @@ class ModulePanel(QWidget):
         for sp, lo, init in ((self.level, -10000, 0), (self.width, 1, 400)):
             sp.setRange(lo, 20000)
             sp.setDecimals(0)
-            sp.setSuffix(" HU")
             sp.setKeyboardTracking(False)
             sp.setValue(init)
             sp.valueChanged.connect(self._window_edited)      # connect after the initial value is set
-        f.addRow("Level:", self.level)
-        f.addRow("Width:", self.width)
+        f.addRow("Level:", with_unit(self.level, "HU"))
+        f.addRow("Width:", with_unit(self.width, "HU"))
         row = QHBoxLayout()
         auto = QPushButton("Auto")
         auto.clicked.connect(self.auto_window)
@@ -279,6 +278,7 @@ class ModulePanel(QWidget):
             sp.setRange(1, 1)
             sp.setKeyboardTracking(False)
             sp.valueChanged.connect(self._range_edited)
+            compact(sp, "0000")
         self.first_spin.setObjectName("firstSlice")
         self.last_spin.setObjectName("lastSlice")
         sg.addWidget(QLabel("From"), 3, 0)
