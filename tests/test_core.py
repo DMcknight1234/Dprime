@@ -207,3 +207,39 @@ def test_dprime_ttf_is_zero_beyond_its_range_and_sign_free():
     assert dprime(t, full, _white_nps(level=100)).dprime == pytest.approx(dprime(t, full, nps).dprime / 2)
     with pytest.raises(ValueError, match="2-D"):
         dprime(t, full, NPS(f=np.array([0, 1.0]), nps=np.array([1.0, 1.0]), noise=1))
+
+
+def test_eye_filter_presets_and_npwe():
+    from imquest.dprime import ObserverParams, dprime
+    from imquest.task import TaskSpec
+    # preset peaks (cycles/degree): Eckstein 3.30, the others 4.0; Saunders' 3.22 is at 40 cm in cycles/mm
+    peaks = {m: ObserverParams(observer="NPWE", eye_model=m).peak_cpd()
+             for m in ("eckstein", "saunders", "burgess", "gang")}
+    assert peaks["eckstein"] == pytest.approx(3.297, abs=1e-3)
+    for m in ("saunders", "burgess", "gang"):
+        assert peaks[m] == pytest.approx(4.0, abs=5e-3)
+    o = ObserverParams(observer="NPWE")
+    assert o.constants() == (1.5, 0.98, 0.68)                       # Eckstein is the default
+    assert ObserverParams(observer="NPWE", eye_model="saunders", n=9).constants()[0] == 1.5   # presets fixed
+    assert ObserverParams(observer="NPWE", eye_model="custom", n=2, c=1, a=1).constants() == (2, 1, 1)
+    # ρ = f·R·π/(180·M), M = pitch·zoom/psize; E normalised to 1 at its peak, 0 at f = 0
+    assert o.magnification(0.7) == pytest.approx(0.6 / 0.7)
+    assert o.cpd_per_mm(0.7) == pytest.approx(500 * np.pi / 180 / (0.6 / 0.7))
+    E = o.eye_filter(np.array([0.0, o.peak_mm(0.7), 0.05, 1.0]), 0.7)
+    assert E[0] == 0 and E[1] == pytest.approx(1) and 0 < E[2] < 1 and 0 < E[3] < 1
+    # NPWE with E ≡ 1 would equal NPW; with a real filter, white noise, TTF = 1: check against direct sums
+    nps = _white_nps(ps=0.5)
+    ttf = TTF(f=np.linspace(0, 5, 501), ttf=np.ones(501), psize=0.5)
+    t = TaskSpec(diameter=5, contrast=10)
+    r = dprime(t, ttf, nps, o)
+    F = np.hypot(*np.meshgrid(nps.fx, nps.fy))
+    W, E = t.W(nps.fx, nps.fy), o.eye_filter(F, 0.5)
+    expect = (W * E ** 2).sum() / np.sqrt((W * E ** 4 * 25.0).sum() / ((nps.fx[1] - nps.fx[0]) ** 2))
+    assert r.dprime == pytest.approx(expect, rel=1e-9) and r.observer == "NPWE"
+    assert r.settings["observer"]["eye_model"] == "Eckstein 2003"
+    assert r.settings["observer"]["peak_mm"] == pytest.approx(o.peak_mm(0.5))
+    # filter scale cancels; zoom and distance only enter through R / M
+    o2 = ObserverParams(observer="NPWE", zoom=6, distance=1000)
+    assert dprime(t, ttf, nps, o2).dprime == pytest.approx(r.dprime, rel=1e-9)
+    # the eye filter removes low frequencies, so NPWE < NPW for a large task
+    assert r.dprime < dprime(t, ttf, nps, "NPW").dprime

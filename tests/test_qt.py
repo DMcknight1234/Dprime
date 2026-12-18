@@ -629,3 +629,50 @@ def test_dprime_with_nps(window, demo, tmp_path):
     dp.nps_table.setCurrentCell(2, 1)
     dp.remove_selected_nps()
     assert len(window.store.npss) == 2
+
+
+def test_dprime_observer_controls(window, demo, tmp_path):
+    dp = window.dprime
+    n = window.panels[0]
+    n.load_path(str(demo["nps"]))
+    n._double_clicked(256, 256)
+    n.run()
+    t = window.panels[1]
+    t.load_path(str(demo["ttf"]))
+    t._double_clicked(258, 249)
+    t.run()
+    npw = dp.results[0][3].dprime
+    assert dp.results[0][3].observer == "NPW" and dp.eye_box.isHidden()
+    dp.set_observer("NPWE")
+    assert not dp.eye_box.isHidden()
+    assert dp.eye_combo.currentData() == "eckstein"
+    # preset constants are shown read-only
+    assert [dp.eye_spins[k].value() for k in "nca"] == [1.5, 0.98, 0.68]
+    assert not any(sp.isEnabled() for sp in dp.eye_spins.values())
+    assert "NPWE observer (Eckstein 2003" in dp.summary.text()
+    assert "ρ<sup>1.5</sup>" in dp.equation.text() and "0.98" in dp.equation.text()
+    assert "3.30 cycles/degree" in dp.peak_label.text() and "mm⁻¹ for NPS 1" in dp.peak_label.text()
+    r = dp.results[0][3]
+    assert r.observer == "NPWE" and r.dprime < npw and dp.result_table.item(0, 4).text() == "NPWE"
+    # switching preset updates the displayed constants and d′
+    dp.set_observer(eye_model="saunders")
+    assert dp.eye_spins["c"].value() == pytest.approx(0.8590, abs=1e-4)
+    assert "4.00 cycles/degree" in dp.peak_label.text()
+    assert dp.results[0][3].dprime != pytest.approx(r.dprime)
+    # custom unlocks n, c, a and keeps the current values as a starting point
+    dp.set_observer(eye_model="custom")
+    assert all(sp.isEnabled() for sp in dp.eye_spins.values())
+    assert dp.eye_spins["c"].value() == pytest.approx(0.8590, abs=1e-4)
+    dp.set_observer(n=2.0, c=1.0, a=1.0)
+    assert dp.observer_params().constants() == (2.0, 1.0, 1.0)
+    assert "2.00 cycles/degree" in dp.peak_label.text()
+    # back to a preset restores its constants; viewing settings change d′
+    dp.set_observer(eye_model="eckstein")
+    assert dp.eye_spins["n"].value() == 1.5 and not dp.eye_spins["n"].isEnabled()
+    before = dp.results[0][3].dprime
+    dp.set_observer(distance=1000.0)
+    assert dp.results[0][3].dprime != pytest.approx(before)
+    # export carries the eye-filter settings
+    assert dp.export_to(str(tmp_path / "d.csv"))
+    head, row = (tmp_path / "d.csv").read_text(encoding="utf-8").splitlines()
+    assert "eye filter" in head and "Eckstein 2003" in row and ",1000," in row

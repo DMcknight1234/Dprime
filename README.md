@@ -143,7 +143,33 @@ the exact (Bessel) disk spectrum integrated over the same square to within 0.5 %
 Results: a table of d′ for each TTF × NPS pair (hover for the signal and noise integrals), a tasks table,
 the task image and contrast profile, and *Export d′ results…* to CSV.
 
-Planned: NPWE / NPWi / NPWEi observers (eye filter, internal noise).
+**Observer.** *NPW* (above) or *NPWE*, which adds an eye filter E:
+
+    d′² = [Σ |T|² TTF² E² Δf]² / Σ |T|² TTF² E⁴ NPS Δf
+
+E² and E⁴ come from the NPWE template s·|E|² (Eckstein et al. 2003, Eq. 3), so E itself is used unsquared:
+
+    E(ρ) = ρⁿ · exp(−c·ρᵃ),  normalised to a peak of 1 (the scale cancels in NPWE)
+    ρ = f · R · π / (180 · M),  M = display pixel pitch × zoom / image pixel size
+
+ρ is in cycles/degree, f in mm⁻¹ of the image, R the viewing distance (mm), M the display magnification
+(display mm per image mm). M uses the NPS's pixel size. imQuest instead used the task grid (0.05 mm × 300),
+which inflates M about 14× for 0.7 mm pixels. Defaults: pitch 0.2 mm, zoom 3, R = 500 mm.
+
+| Eye filter (dropdown) | n | c | a | Peak (cycles/degree) | Source |
+|---|---|---|---|---|---|
+| Eckstein 2003 (default) | 1.5 | 0.98 | 0.68 | 3.30 | Opt. Express 11:460, Eq. 4; the filter imQuest's code uses |
+| Saunders 2006 | 1.5 | 0.859 | 0.68 | 4.00 | Med. Phys. 33:308, Eq. 4: c = 3.22 with ρ in cycles/mm at 40 cm, converted to cycles/degree |
+| Burgess 1994 | 1.3 | 0.0406 | 2 | 4.00 | JOSA A 11:1237; c set for a 4 cycles/degree peak |
+| Gang 2011 | 1 | 0.25 | 1 | 4.00 | Med. Phys. 38:1754; c set for a 4 cycles/degree peak |
+| Custom | editable | | | | |
+
+n, c, a are shown for every preset and editable only for *Custom*. The tab shows the equation with the
+current constants and where the peak falls in mm⁻¹ for the first ticked NPS. Solomon & Samei 2016 (Eq. 8)
+pair c = 3.22 with ρ in cycles/degree (peak 0.57 cycles/degree) and square E before using E²/E⁴; this
+is not offered as a preset. Exports record the observer, eye filter, constants, peak and viewing settings.
+
+Planned: NPWi / NPWEi (internal noise).
 
 ## Architecture
 

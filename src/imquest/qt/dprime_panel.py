@@ -1,4 +1,4 @@
-"""The d′ tab. Step 1: choose TTFs and define the task function."""
+"""The d′ tab: TTFs, NPSs, task function, observer model and the resulting d′ values."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,8 +9,10 @@ from pydantic import ValidationError
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..dprime import DprimeResult, TaskParams, dprime
+from ..dprime import EYE_PRESETS, DprimeResult, ObserverParams, TaskParams, dprime
 from ..task import TaskSpec
 from .panel import ROI_COLORS, ModulePanel
 from .paramform import ParamForm
@@ -156,6 +158,7 @@ class DprimePanel(QWidget):
         note.setObjectName("muted")
         pl.addWidget(note)
         lay.addWidget(pbox)
+        lay.addWidget(self._build_observer())
         lay.addStretch(1)
 
         scroll = QScrollArea()
@@ -165,6 +168,127 @@ class DprimePanel(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setMinimumWidth(420)
         return scroll
+
+    def _build_observer(self) -> QGroupBox:
+        box = QGroupBox("Observer")
+        form = QFormLayout(box)
+        self.observer_combo = QComboBox()
+        self.observer_combo.setObjectName("observer")
+        for key, text in (("NPW", "NPW: non-prewhitening matched filter"),
+                          ("NPWE", "NPWE: NPW with an eye filter")):
+            self.observer_combo.addItem(text, key)
+        form.addRow("Model", self.observer_combo)
+
+        self.eye_box = QWidget()
+        ef = QFormLayout(self.eye_box)
+        ef.setContentsMargins(0, 0, 0, 0)
+        self.eye_combo = QComboBox()
+        self.eye_combo.setObjectName("eyeModel")
+        for key, p in EYE_PRESETS.items():
+            self.eye_combo.addItem(p["label"], key)
+            self.eye_combo.setItemData(self.eye_combo.count() - 1, p["note"], Qt.ItemDataRole.ToolTipRole)
+        ef.addRow("Eye filter", self.eye_combo)
+        self.equation = QLabel()
+        self.equation.setObjectName("equation")
+        self.equation.setTextFormat(Qt.TextFormat.RichText)
+        self.equation.setWordWrap(True)
+        ef.addRow(self.equation)
+        self.eye_spins: dict[str, QDoubleSpinBox] = {}
+        for name, tip, dec in (("n", "Low-frequency exponent: larger n suppresses low frequencies more", 3),
+                               ("c", "High-frequency fall-off constant (ρ in cycles/degree)", 4),
+                               ("a", "High-frequency fall-off exponent", 3)):
+            sp = QDoubleSpinBox()
+            sp.setObjectName(f"eye_{name}")
+            sp.setDecimals(dec)
+            sp.setRange(0.0001, 100)
+            sp.setSingleStep(0.01)
+            sp.setKeyboardTracking(False)
+            sp.setToolTip(tip + ". Editable with the Custom eye filter")
+            self.eye_spins[name] = sp
+            ef.addRow(name, sp)
+        self.view_spins: dict[str, QDoubleSpinBox] = {}
+        for name, label, unit, val, dec, tip in (
+                ("pixel_pitch", "Display pixel pitch", "mm", 0.2, 3, "Size of one display pixel"),
+                ("zoom", "Zoom", "×", 3.0, 2, "Display pixels per image pixel"),
+                ("distance", "Viewing distance", "mm", 500.0, 0, "Eye-to-screen distance")):
+            sp = QDoubleSpinBox()
+            sp.setObjectName(name)
+            sp.setDecimals(dec)
+            sp.setRange(10.0 ** -dec, 5000)
+            sp.setValue(val)
+            sp.setSuffix(f" {unit}")
+            sp.setKeyboardTracking(False)
+            sp.setToolTip(tip)
+            self.view_spins[name] = sp
+            ef.addRow(label, sp)
+        self.peak_label = QLabel()
+        self.peak_label.setObjectName("muted")
+        self.peak_label.setWordWrap(True)
+        ef.addRow(self.peak_label)
+        form.addRow(self.eye_box)
+
+        self._building_observer = True
+        self.observer_combo.currentIndexChanged.connect(lambda _i: self._observer_changed())
+        self.eye_combo.currentIndexChanged.connect(lambda _i: self._eye_model_changed())
+        for sp in list(self.eye_spins.values()) + list(self.view_spins.values()):
+            sp.valueChanged.connect(lambda _v: self._observer_changed())
+        self._eye_model_changed()
+        self._building_observer = False
+        return box
+
+    def _eye_model_changed(self) -> None:
+        key = self.eye_combo.currentData()
+        custom = key == "custom"
+        p = EYE_PRESETS[key]
+        if not custom:                                     # display the preset's constants
+            for name, sp in self.eye_spins.items():
+                sp.blockSignals(True)
+                sp.setValue(p[name])
+                sp.blockSignals(False)
+        for sp in self.eye_spins.values():
+            sp.setEnabled(custom)                          # shown greyed out unless Custom
+        self.eye_combo.setToolTip(p["note"])
+        self._observer_changed()
+
+    def observer_params(self) -> ObserverParams:
+        return ObserverParams(observer=self.observer_combo.currentData(), eye_model=self.eye_combo.currentData(),
+                              **{k: sp.value() for k, sp in self.eye_spins.items()},
+                              **{k: sp.value() for k, sp in self.view_spins.items()})
+
+    def set_observer(self, observer: str | None = None, eye_model: str | None = None, **values) -> None:
+        """Set observer settings (for tests and scripts)."""
+        if observer is not None:
+            self.observer_combo.setCurrentIndex(self.observer_combo.findData(observer))
+        if eye_model is not None:
+            self.eye_combo.setCurrentIndex(self.eye_combo.findData(eye_model))
+        for k, v in values.items():
+            (self.eye_spins.get(k) or self.view_spins[k]).setValue(v)
+
+    def _observer_changed(self) -> None:
+        npwe = self.observer_combo.currentData() == "NPWE"
+        self.eye_box.setVisible(npwe)
+        self._refresh_eye_text()
+        if not getattr(self, "_building_observer", False):
+            self.update_tasks()
+
+    def _refresh_eye_text(self) -> None:
+        if not hasattr(self, "peak_label"):
+            return
+        o = self.observer_params()
+        n, c, a = o.constants()
+        self.equation.setText(
+            "E(ρ) = ρ<sup>n</sup> · exp(−c · ρ<sup>a</sup>)"
+            f" = ρ<sup>{n:g}</sup> · exp(−{c:.4g} · ρ<sup>{a:g}</sup>)<br>"
+            "ρ = f · R · π / (180 · M),  M = pitch × zoom / image pixel size<br>"
+            "<small>ρ in cycles/degree, f in mm⁻¹, R = viewing distance (mm). "
+            "Normalised to a peak of 1; d′ uses E² in the signal term and E⁴ in the noise term.</small>")
+        text = f"Peak at {o.peak_cpd():.2f} cycles/degree"
+        npss = self.used_npss() if hasattr(self, "nps_table") else []
+        if npss:
+            ps = float(npss[0].nps.psize[0])
+            text += (f" = {o.peak_mm(ps):.3f} mm⁻¹ for {npss[0].name} ({ps:.3g} mm pixels, display "
+                     f"magnification {o.magnification(ps):.2f}, Nyquist {0.5 / ps:.3f} mm⁻¹)")
+        self.peak_label.setText(text + ".")
 
     def _build_results(self) -> QWidget:
         w = QWidget()
@@ -446,6 +570,7 @@ class DprimePanel(QWidget):
     def update_tasks(self) -> None:
         if not hasattr(self, "task_table"):
             return
+        self._refresh_eye_text()
         try:
             tasks = self.tasks()
         except (ValueError, ValidationError) as exc:
@@ -467,11 +592,12 @@ class DprimePanel(QWidget):
         self._draw(tasks)
         self.tasksChanged.emit()
         npss = self.used_npss()
+        observer = self.observer_params()
         results = []
         for e, task in tasks:
             for n in npss:
                 try:
-                    results.append((e, n, task, dprime(task, e.ttf, n.nps)))
+                    results.append((e, n, task, dprime(task, e.ttf, n.nps, observer)))
                 except ValueError as exc:
                     results.append((e, n, task, str(exc)))
         self._set_results(results)
@@ -505,10 +631,16 @@ class DprimePanel(QWidget):
         if errors:
             self._show_banner(f"d′ could not be computed for {len(errors)} pair(s): {errors[0]}", "error")
         n_ok = len(results) - len(errors)
+        obs = self.observer_params()
+        if obs.observer == "NPWE":
+            n_, c_, a_ = obs.constants()
+            model = (f"NPWE observer ({EYE_PRESETS[obs.eye_model]['label']} eye filter, "
+                     f"n = {n_:g}, c = {c_:.4g}, a = {a_:g}), d′² = [∬|T|²TTF²E² df]² / ∬|T|²TTF²E⁴NPS df")
+        else:
+            model = "NPW observer, d′² = [∬|T|²TTF² df]² / ∬|T|²TTF²NPS df"
         self.summary.setText("" if not results else
-                             f"{n_ok} d′ value{'s' if n_ok != 1 else ''}. NPW observer, d′² = "
-                             "[∬|T|²TTF² df]² / ∬|T|²TTF²NPS df over each NPS's 2-D grid; TTF rebuilt in 2-D "
-                             "assuming isotropy, zero beyond its measured range.")
+                             f"{n_ok} d′ value{'s' if n_ok != 1 else ''}. {model}, over each NPS's 2-D grid; "
+                             "TTF rebuilt in 2-D assuming isotropy, zero beyond its measured range.")
         self.export_btn.setEnabled(n_ok > 0)
         self.resultsChanged.emit()
 
@@ -529,12 +661,19 @@ class DprimePanel(QWidget):
             path += ".csv"
         with open(path, "w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
-            w.writerow(["TTF", "TTF source", "NPS", "NPS source", "observer", "task contrast (HU)",
+            w.writerow(["TTF", "TTF source", "NPS", "NPS source", "observer", "eye filter", "eye n",
+                        "eye c (cycles/degree units)", "eye a", "eye peak (cycles/degree)", "eye peak (mm^-1)",
+                        "display pixel pitch (mm)", "zoom", "viewing distance (mm)", "task contrast (HU)",
                         "task diameter (mm)", "profile", "n", "FWHM (mm)", "task pixel size (mm)",
                         "task grid", "NPS grid", "NPS pixel size (mm)", "NPS noise (HU)",
                         "signal (HU^2 mm^2)", "noise (HU^4 mm^4)", "d'"])
             for e, n, task, r in rows:
-                w.writerow([e.name, e.detail, n.name, n.detail, r.observer, f"{task.contrast:.6g}",
+                ob = r.settings.get("observer", {})
+                eye = ([ob["eye_model"], *(f"{ob[k]:.6g}" for k in ("n", "c", "a", "peak_cycles_per_degree")),
+                        f"{ob['peak_mm']:.4g}",
+                        *(f"{ob[k]:g}" for k in ("pixel_pitch_mm", "zoom", "viewing_distance_mm"))]
+                       if "eye_model" in ob else [""] * 9)
+                w.writerow([e.name, e.detail, n.name, n.detail, r.observer, *eye, f"{task.contrast:.6g}",
                             f"{task.diameter:g}", task.profile, f"{task.n:g}" if task.profile == "designer" else "",
                             f"{task.fwhm:.4g}", f"{task.pixel_size:g}",
                             "match NPS" if task.grid_size is None else task.grid_size,
