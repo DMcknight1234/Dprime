@@ -71,6 +71,20 @@ class ParamForm(QWidget):
         outer.addWidget(self.advanced_box)
         self.advanced_toggle.setVisible(has_advanced)
         self.advanced_box.setVisible(False)
+        # json_schema_extra={"enabled_if": {"other_field": value}} enables a field only for that value
+        self._conditions = {}
+        for name, info in model_cls.model_fields.items():
+            extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
+            if "enabled_if" in extra:
+                self._conditions[name] = dict(extra["enabled_if"])
+        if self._conditions:
+            self.changed.connect(lambda _n: self._apply_conditions())
+            self._apply_conditions()
+
+    def _apply_conditions(self) -> None:
+        vals = self.values()
+        for name, cond in self._conditions.items():
+            self._widgets[name].setEnabled(all(vals.get(k) == v for k, v in cond.items()))
 
     def set_advanced_visible(self, on: bool) -> None:
         self.advanced_toggle.blockSignals(True)
@@ -115,8 +129,10 @@ class ParamForm(QWidget):
             w.valueChanged.connect(lambda _v, n=name: self.changed.emit(n))
         else:
             raise TypeError(f"unsupported parameter type for {name!r}: {info.annotation}")
-        if unit and not isinstance(w, QCheckBox):
+        if unit and not isinstance(w, (QCheckBox, QComboBox)):
             w.setSuffix(f" {unit}")
+        if extra.get("special") and isinstance(w, (QSpinBox, QDoubleSpinBox)):
+            w.setSpecialValueText(str(extra["special"]))      # shown instead of the minimum value
         w.setObjectName(f"param_{name}")
         return w
 
@@ -151,3 +167,5 @@ class ParamForm(QWidget):
             else:
                 w.setValue(v)
             w.blockSignals(False)
+        if getattr(self, "_conditions", None):
+            self._apply_conditions()

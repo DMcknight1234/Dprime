@@ -110,6 +110,29 @@ percent error against the true TTF up to Nyquist (Chen Eq. 4), mean ± SD over 2
 Noise-free: f50 0.3128 vs 0.3123 mm⁻¹ true, error 0.2 %. A rod drifting 0.3 px per slice (8 slices, CNR 5):
 error 3.2 % with per-slice centres, 12.0 % with a single mean centre.
 
+## d′ (detectability) — in progress
+
+The **d′** tab collects inputs for a non-prewhitening detectability index (TG-233 §2.2.4). Built so far,
+step 1, the task function:
+
+* **TTFs.** Every TTF measured on the TTF tab is added automatically (one per ROI, named after it); saved
+  TTF files (`.npz`, written by *Export results…*) can be loaded. Tick one or more; each gets its own task.
+* **Contrast.** Each task takes its TTF's measured rod contrast, which can be overridden (*Reset contrasts*
+  goes back).
+* **Task.** Diameter (default 5 mm), shape (circular), profile: `rect` (uniform, sharp edge) or `designer`,
+  c(r) = C·(1 − (2r/D)²)ⁿ with n editable (default 1, TG-233's recommendation). FWHM = D·√(1 − 0.5^(1/n)).
+* **Grid (advanced).** The task is drawn with a hard edge on a 0.05 mm grid. By default its spectrum is
+  evaluated directly at the NPS frequencies (*Match NPS*: the same as zero padding the task to the NPS field
+  of view, no interpolation). A grid size N instead draws it on an N × N grid and linearly interpolates its
+  spectrum onto the NPS frequencies (imQuest uses N = 300, a 15 mm field).
+
+Plots: the task image, its contrast profile, and |T(f)| with |T(f)|·TTF(f) (dashed). Until the NPS step
+exists they use a 256-point frequency grid at the TTF's pixel size.
+
+Planned: choosing the NPS; d′ integrated over the NPS's own 2-D grid (the whole square up to Nyquist), with
+the 1-D TTF rebuilt in 2-D assuming isotropy; then the NPWE / NPWi / NPWEi observers (eye filter, internal
+noise).
+
 ## Architecture
 
     imquest.measure / .nps / .ttf / .observer / .io     core numerics (no UI, no pydantic)
@@ -130,7 +153,8 @@ from imquest.modules import AnalysisModule, ModuleResult, ROIKind, Value
 
 class MyParams(BaseModel):
     threshold: float = Field(10.0, title="Threshold", gt=0, json_schema_extra={"unit": "HU"})
-    # json_schema_extra keys the form understands: "unit", "decimals", "advanced" (collapsed section)
+    # json_schema_extra keys the form understands: "unit", "decimals", "advanced" (collapsed section),
+    # "special" (text shown at the minimum value), "enabled_if" ({"other_field": value})
 
 class MyModule(AnalysisModule):
     name, title, roi_kind, Params = "mine", "Mine", ROIKind.CIRCLE, MyParams

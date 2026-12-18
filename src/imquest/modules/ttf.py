@@ -95,6 +95,7 @@ class TTFModule(AnalysisModule):
                     raise
                 errors.append(f"{c.name}: {exc}")
                 continue
+            ttf.name = c.name
             measured.append((k, c, ttf))
             prefix = f"{c.name}: " if multi else ""
             warnings += [prefix + w for w in self._warnings(ttf, params, nyq, rod_r)]

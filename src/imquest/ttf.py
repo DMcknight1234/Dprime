@@ -24,6 +24,7 @@ class TTF:
     series_uid: str | None = None
     stats: dict = field(default_factory=dict)      # f10, f50, noise, center, ...
     settings: dict = field(default_factory=dict)
+    name: str = ""                                 # e.g. the ROI name ("Rod 1", "Air")
 
     def __post_init__(self) -> None:
         self.f = np.asarray(self.f, dtype=float)
@@ -73,17 +74,21 @@ class TTF:
                    header="f,TTF", comments="")
 
     def save(self, path: str | Path) -> None:
+        """Save as ``.npz`` without pickled objects (statistics are stored as JSON)."""
         np.savez(path, kind=self.kind, f=self.f, ttf=self.ttf, contrast=self.contrast,
-                 psize=self.psize, slice_thickness=self.slice_thickness,
-                 series_uid=self.series_uid or "", stats=np.array(self.stats, dtype=object))
+                 psize=self.psize, slice_thickness=self.slice_thickness, name=self.name,
+                 series_uid=self.series_uid or "", stats_json=_stats_json(self.stats))
 
     @classmethod
     def load(cls, path: str | Path) -> "TTF":
-        d = np.load(path, allow_pickle=True)
+        """Load a TTF saved by :meth:`save`. Never unpickles: statistics stored by older versions as
+        pickled objects are skipped."""
+        d = np.load(path, allow_pickle=False)
+        name = str(d["name"]) if "name" in d.files else ""
         return cls(f=d["f"], ttf=d["ttf"], contrast=float(d["contrast"]),
                    psize=float(d["psize"]), slice_thickness=float(d["slice_thickness"]),
                    kind=str(d["kind"]), series_uid=str(d["series_uid"]) or None,
-                   stats=dict(d["stats"].item()))
+                   stats=_read_stats(d), name=name or Path(path).stem)
 
     @classmethod
     def from_csv(cls, path: str | Path, psize: float = np.nan, **kw) -> "TTF":
@@ -124,3 +129,24 @@ def _crossing(f: np.ndarray, y: np.ndarray, level: float) -> float:
         return float(f[0])
     f0, f1, y0, y1 = f[i - 1], f[i], y[i - 1], y[i]
     return float(f0 + (level - y0) * (f1 - f0) / (y1 - y0))
+
+
+def _stats_json(stats: dict) -> str:
+    """JSON for the scalar / list entries of a stats dict (arrays and nested profiles are dropped)."""
+    import json
+    out = {}
+    for k, v in stats.items():
+        if isinstance(v, (bool, int, float, str)) or v is None:
+            out[k] = v
+        elif isinstance(v, (np.integer, np.floating)):
+            out[k] = v.item()
+        elif isinstance(v, (list, tuple)) and all(np.isscalar(x) or isinstance(x, (list, tuple)) for x in v):
+            out[k] = json.loads(json.dumps(v, default=float))
+    return json.dumps(out, default=float)
+
+
+def _read_stats(d) -> dict:
+    import json
+    if "stats_json" in d.files:
+        return json.loads(str(d["stats_json"]))
+    return {}                                   # older files stored pickled stats: not loaded

@@ -9,6 +9,7 @@ import numpy as np
 from scipy.interpolate import RegularGridInterpolator
 
 from ._fft import as_pair, fft_frequency, freq_grid_2d
+from .ttf import _read_stats, _stats_json
 
 Mode = Literal["auto", "2d", "radial"]
 
@@ -104,18 +105,17 @@ class NPS:
                  fx=np.array([]) if self.fx is None else self.fx,
                  fy=np.array([]) if self.fy is None else self.fy,
                  nps_2d=np.array([]) if self.nps_2d is None else self.nps_2d,
-                 stats=np.array({k: v for k, v in self.stats.items()
-                                 if np.isscalar(v)}, dtype=object))
+                 stats_json=_stats_json(self.stats))
 
     @classmethod
     def load(cls, path: str | Path) -> "NPS":
-        d = np.load(path, allow_pickle=True)
+        d = np.load(path, allow_pickle=False)
         has2d = d["nps_2d"].size > 0
         return cls(f=d["f"], nps=d["nps"], noise=float(d["noise"]),
                    psize=tuple(d["psize"]), slice_thickness=float(d["slice_thickness"]),
                    fx=d["fx"] if has2d else None, fy=d["fy"] if has2d else None,
                    nps_2d=d["nps_2d"] if has2d else None,
-                   series_uid=str(d["series_uid"]) or None, stats=dict(d["stats"].item()))
+                   series_uid=str(d["series_uid"]) or None, stats=_read_stats(d))
 
 
 @dataclass

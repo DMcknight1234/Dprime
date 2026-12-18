@@ -122,3 +122,42 @@ def test_detectability_image_and_summary():
     assert d.image(rng=0).shape == (128, 128)
     s = d.summary()
     assert s["dprime"] == d.dprime and s["model"] == "NPW"
+
+
+def test_task_spec_matches_the_exact_spectrum():
+    from scipy.special import gamma, jv
+    from imquest.task import TaskSpec
+
+    def exact(f, D, C, n):
+        a = np.pi * D * np.maximum(f, 1e-12)
+        return C * 2 * np.pi * (D / 2) ** 2 * 2 ** n * gamma(n + 1) * jv(n + 1, a) / a ** (n + 1)
+
+    f = np.linspace(0, 1.4, 50)
+    for profile, n, tol in (("rect", 0, 5e-3), ("designer", 1.0, 1e-4)):
+        t = TaskSpec(diameter=5, profile=profile, n=n or 1.0, contrast=-15)
+        T = t.radial_spectrum(f)
+        ref = exact(f, 5, -15, n)
+        assert np.max(np.abs(T - ref)) / abs(ref[0]) < tol
+    # a finite N × N grid agrees with the matched spectrum at its own frequencies k / (N·p) ...
+    fk = np.arange(20) / (300 * 0.05)
+    a = TaskSpec(diameter=5, grid_size=300).radial_spectrum(fk)
+    b = TaskSpec(diameter=5).radial_spectrum(fk)
+    assert np.max(np.abs(a - b)) / b[0] < 1e-9
+    # ... and is linearly interpolated between them (coarse for a 15 mm field of view)
+    mid = (fk[1:] + fk[:-1]) / 2
+    a = TaskSpec(diameter=5, grid_size=300).radial_spectrum(mid)
+    assert np.allclose(a, (b[1:] + b[:-1]) / 2)
+    with pytest.raises(ValueError):
+        TaskSpec(diameter=5, grid_size=50)              # 2.5 mm grid cannot hold a 5 mm task
+
+
+def test_ttf_save_load_round_trip_without_pickle(tmp_path):
+    from imquest.ttf import TTF
+    f = np.linspace(0, 1, 11)
+    t = TTF(f=f, ttf=np.exp(-f), psize=0.7, contrast=-950.0, name="Air", stats={"n_slices": 3})
+    t.save(tmp_path / "a.npz")
+    data = np.load(tmp_path / "a.npz", allow_pickle=False)     # nothing pickled in the file
+    assert "stats_json" in data.files
+    u = TTF.load(tmp_path / "a.npz")
+    assert u.name == "Air" and u.contrast == -950 and u.stats["n_slices"] == 3
+    assert np.allclose(u.ttf, t.ttf)

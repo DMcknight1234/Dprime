@@ -71,7 +71,7 @@ def test_paramform_is_built_from_the_schema(qapp):
 
 
 def test_main_window_has_a_tab_per_module(window):
-    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["NPS", "TTF"]
+    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["NPS", "TTF", "d′"]
 
 
 def test_nps_workflow(window, demo):
@@ -517,3 +517,70 @@ def test_series_chooser_selects_all_by_default(qapp, demo, tmp_path):
     assert dlg.uids() == [s.uid for s in series]                  # every series ticked
     dlg.list.item(0).setCheckState(__import__("PySide6.QtCore", fromlist=["Qt"]).Qt.CheckState.Unchecked)
     assert dlg.uids() == [series[1].uid]
+
+
+def test_dprime_task_tab(window, demo, tmp_path):
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from test_modules import _two_rods
+    from imquest.ttf import TTF
+    d, bright, dark = _two_rods(tmp_path)
+    dp = window.dprime
+    assert window.tabs.widget(window.tabs.count() - 1) is dp
+    assert not dp.banner.isHidden() and "No TTFs" in dp.banner.text()
+    # menu actions are harmless on the d′ tab
+    window.tabs.setCurrentWidget(dp)
+    window._on_panel(lambda p: p.run())
+    # a TTF measurement with two ROIs adds two TTFs, ticked, with their measured contrasts
+    p = window.panels[1]
+    p.load_path(str(d))
+    p._double_clicked(*bright)
+    p._double_clicked(*dark)
+    p.rename_circle(1, "Air")
+    p.run()
+    assert [e.name for e in window.store.ttfs] == ["Rod 1", "Air"]
+    assert dp.ttf_table.rowCount() == 2 and dp.banner.isHidden()
+    tasks = dp.tasks()
+    assert [t.contrast for _, t in tasks] == pytest.approx([e.ttf.contrast for e in window.store.ttfs])
+    assert tasks[1][1].contrast == pytest.approx(-1000, rel=0.02)
+    assert dp.task_table.rowCount() == 2
+    # frequency axes read 0–0.7 mm⁻¹, not 0–700 with a hidden "m" prefix
+    assert dp.spectrum_plot.getPlotItem().getAxis("bottom").autoSIPrefixScale == 1.0
+    assert p.plot_item.getAxis("bottom").autoSIPrefixScale == 1.0
+    # defaults: 5 mm rect, 0.05 mm pixels, grid matched to the NPS
+    t = tasks[0][1]
+    assert (t.diameter, t.profile, t.pixel_size, t.grid_size) == (5.0, "rect", 0.05, None)
+    assert dp.form.widget("grid_size").specialValueText() == "Match NPS"
+    # n is only editable for the designer profile
+    assert not dp.form.widget("n").isEnabled()
+    dp.form.widget("profile").setCurrentText("designer")
+    assert dp.form.widget("n").isEnabled()
+    dp.form.widget("n").setValue(2.0)
+    t = dp.tasks()[0][1]
+    assert t.profile == "designer" and t.n == 2.0 and t.fwhm == pytest.approx(5 * np.sqrt(1 - 0.5 ** 0.5))
+    # contrast override, untick, reset
+    a, b = (e.id for e in window.store.ttfs)
+    dp.set_contrast(a, 20.0)
+    assert dp.tasks()[0][1].contrast == 20.0
+    dp.set_used(b, False)
+    assert [e.id for e, _ in dp.tasks()] == [a]
+    dp.reset_contrasts()
+    assert dp.tasks()[0][1].contrast == pytest.approx(window.store.ttfs[0].ttf.contrast)
+    # an impossible grid shows an error instead of plots
+    dp.form.widget("grid_size").setValue(50)                 # 50 × 0.05 mm = 2.5 mm < 5 mm task
+    assert not dp.banner.isHidden() and dp.banner.text().startswith("✖")
+    dp.form.widget("grid_size").setValue(0)
+    assert dp.banner.isHidden()
+    # a saved TTF loads from file, keeping its name; a bad file shows an error
+    path = tmp_path / "saved.npz"
+    window.store.ttfs[0].ttf.save(path)
+    assert dp.load_ttf_file(str(path))
+    e = window.store.ttfs[-1]
+    assert e.source == "file" and e.name == "Rod 1" and isinstance(e.ttf, TTF)
+    bad = tmp_path / "bad.npz"
+    bad.write_bytes(b"not a zip")
+    assert not dp.load_ttf_file(str(bad)) and "Could not load" in dp.banner.text()
+    # remove
+    dp.ttf_table.setCurrentCell(2, 1)
+    dp.remove_selected()
+    assert len(window.store.ttfs) == 2 and dp.ttf_table.rowCount() == 2

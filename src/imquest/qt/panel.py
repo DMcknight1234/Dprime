@@ -25,6 +25,14 @@ from .viewer import VIEW_OFFSET, ImageViewer
 DICOM_FILTER = "DICOM images (*.dcm *.DCM *.ima *.IMA);;All files (*)"
 _STYLES = {"dash": Qt.PenStyle.DashLine, "dot": Qt.PenStyle.DotLine, "solid": Qt.PenStyle.SolidLine}
 # colours of the circle ROIs (and their curves): bright on grey images, readable on light and dark plots
+def no_si_prefix(axis) -> None:
+    """Never rescale axis values with an SI prefix (pyqtgraph 0.14 ignores enableAutoSIPrefix(False)
+    for ranges below 1, so the enable ranges are emptied as well)."""
+    if hasattr(axis, "setSIPrefixEnableRanges"):
+        axis.setSIPrefixEnableRanges(())
+    axis.enableAutoSIPrefix(False)
+
+
 ROI_COLORS = ("#f2b705", "#1fb5e8", "#ef4f9a", "#3fbf5c", "#ff7f32", "#9a7bff", "#e8453c", "#21c7b4")
 
 
@@ -147,6 +155,7 @@ class ModulePanel(QWidget):
     message = Signal(str)                    # status-bar text
     hovered = Signal(str)                    # cursor read-out
     fileLoaded = Signal(str)
+    measured = Signal(object)                # ModuleResult of a successful measurement
 
     def __init__(self, module: AnalysisModule, theme: Theme = DARK, parent=None):
         super().__init__(parent)
@@ -453,7 +462,7 @@ class ModulePanel(QWidget):
         pi = w.getPlotItem()
         pi.showGrid(x=True, y=True, alpha=0.25)
         for name in ("left", "bottom"):
-            pi.getAxis(name).enableAutoSIPrefix(False)          # show 0.5, not "500 (x0.001)"
+            no_si_prefix(pi.getAxis(name))                      # show 0.5, not "500 (x0.001)"
         pi.addLegend(offset=(-8, 8))
         return w
 
@@ -1028,6 +1037,7 @@ class ModulePanel(QWidget):
             return None
         self.result = result
         self._show_result(result)
+        self.measured.emit(result)
         return result
 
     def _clear_result(self) -> None:
