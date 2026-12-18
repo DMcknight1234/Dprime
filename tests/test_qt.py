@@ -545,7 +545,6 @@ def test_dprime_task_tab(window, demo, tmp_path):
     assert tasks[1][1].contrast == pytest.approx(-1000, rel=0.02)
     assert dp.task_table.rowCount() == 2
     # frequency axes read 0–0.7 mm⁻¹, not 0–700 with a hidden "m" prefix
-    assert dp.spectrum_plot.getPlotItem().getAxis("bottom").autoSIPrefixScale == 1.0
     assert p.plot_item.getAxis("bottom").autoSIPrefixScale == 1.0
     # defaults: 5 mm rect, 0.05 mm pixels, grid matched to the NPS
     t = tasks[0][1]
@@ -611,10 +610,7 @@ def test_dprime_with_nps(window, demo, tmp_path):
     dp.form.widget("diameter").setValue(10.0)
     assert dp.results[0][3].dprime > 1.5 * d0
     dp.form.widget("diameter").setValue(5.0)
-    # the spectrum plot uses the NPS grid
-    xs = dp.spectrum_plot.getPlotItem().listDataItems()[0].xData
-    fx = ne.nps.fx
-    assert np.allclose(xs, fx[fx >= 0])
+    assert not hasattr(dp, "spectrum_plot") and not hasattr(dp, "nps_plot")
     # every TTF × NPS: a second NPS (renamed) gives two rows
     n.run()
     assert len(window.store.npss) == 2

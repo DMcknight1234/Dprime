@@ -7,9 +7,23 @@ import numpy as np
 import pyqtgraph as pg
 from pydantic import ValidationError
 from PySide6.QtCore import QRectF, Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QPushButton, QScrollArea, QSplitter, QTableWidget,
-                               QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QDoubleSpinBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 from ..dprime import DprimeResult, TaskParams, dprime
 from ..task import TaskSpec
@@ -17,8 +31,6 @@ from .panel import ROI_COLORS, ModulePanel
 from .paramform import ParamForm
 from .session import Entry, SessionStore, TTFEntry
 from .theme import DARK, Theme
-
-DISPLAY_PAD = 256          # with no NPS ticked, plots use a 256-point grid at the TTF's pixel size
 
 
 class DprimePanel(QWidget):
@@ -139,8 +151,7 @@ class DprimePanel(QWidget):
         self.form = ParamForm(TaskParams)
         self.form.changed.connect(lambda _n: self.update_tasks())
         pl.addWidget(self.form)
-        note = QLabel("The task spectrum is evaluated on each NPS's frequency grid. With no NPS ticked, the "
-                      f"plots use a {DISPLAY_PAD}-point grid at each TTF's pixel size.")
+        note = QLabel("The task spectrum is evaluated on each NPS's frequency grid.")
         note.setWordWrap(True)
         note.setObjectName("muted")
         pl.addWidget(note)
@@ -174,15 +185,8 @@ class DprimePanel(QWidget):
         left.addWidget(self.image_title)
         left.addWidget(self.image_widget, 1)
         top.addLayout(left, 2)
-        self.plot_tabs = QTabWidget()
-        self.plot_tabs.setDocumentMode(True)
         self.profile_plot = ModulePanel._new_plot_widget()
-        self.spectrum_plot = ModulePanel._new_plot_widget()
-        self.plot_tabs.addTab(self.spectrum_plot, "Task spectrum")
-        self.plot_tabs.addTab(self.profile_plot, "Contrast profile")
-        self.nps_plot = ModulePanel._new_plot_widget()
-        self.plot_tabs.addTab(self.nps_plot, "NPS")
-        top.addWidget(self.plot_tabs, 3)
+        top.addWidget(self.profile_plot, 3)
         lay.addLayout(top, 3)
         self.result_table = QTableWidget(0, len(self.RESULT_COLS))
         self.result_table.setObjectName("resultTable")
@@ -219,7 +223,7 @@ class DprimePanel(QWidget):
     def apply_theme(self, theme: Theme) -> None:
         self.theme = theme
         self.image_widget.setBackground(theme.plot_bg)
-        for p in (self.profile_plot, self.spectrum_plot, self.nps_plot):
+        for p in (self.profile_plot,):
             p.setBackground(theme.plot_bg)
             pi = p.getPlotItem()
             for name in ("left", "bottom"):
@@ -280,7 +284,7 @@ class DprimePanel(QWidget):
             name.setToolTip(e.label)
             name.setData(Qt.ItemDataRole.UserRole, e.id)
             t.setItem(i, 1, name)
-            grid = "—" if n.nps_2d is None else "{}×{}".format(n.nps_2d.shape[1], n.nps_2d.shape[0])
+            grid = "—" if n.nps_2d is None else f"{n.nps_2d.shape[1]}×{n.nps_2d.shape[0]}"
             for j, v in ((2, e.detail if e.source == "measured" else Path(e.detail).name),
                          (3, f"{n.noise:.2f} HU"), (4, f"{n.psize[0]:.3g} mm"), (5, grid)):
                 item = QTableWidgetItem(v)
@@ -442,7 +446,6 @@ class DprimePanel(QWidget):
     def update_tasks(self) -> None:
         if not hasattr(self, "task_table"):
             return
-        self._draw_nps()
         try:
             tasks = self.tasks()
         except (ValueError, ValidationError) as exc:
@@ -535,68 +538,33 @@ class DprimePanel(QWidget):
                             f"{task.diameter:g}", task.profile, f"{task.n:g}" if task.profile == "designer" else "",
                             f"{task.fwhm:.4g}", f"{task.pixel_size:g}",
                             "match NPS" if task.grid_size is None else task.grid_size,
-                            "{}x{}".format(r.grid[1], r.grid[0]), f"{n.nps.psize[0]:.4g}",
+                            f"{r.grid[1]}x{r.grid[0]}", f"{n.nps.psize[0]:.4g}",
                             f"{n.nps.noise:.4g}", f"{r.signal:.6g}", f"{r.noise:.6g}", f"{r.dprime:.6g}"])
         self.message.emit(f"Exported {len(rows)} d′ value{'s' if len(rows) != 1 else ''} to {Path(path).name}")
         return True
 
-    def _draw_nps(self) -> None:
-        th = self.theme
-        pi = self.nps_plot.getPlotItem()
-        pi.clear()
-        pi.legend.clear()
-        pi.setTitle("NPS (radial average)", color=th.plot_fg)
-        pi.setLabel("bottom", "Spatial frequency (mm⁻¹)", color=th.plot_fg)
-        pi.setLabel("left", "NPS (HU²·mm²)", color=th.plot_fg)
-        for e in self.used_npss():
-            pi.plot(e.nps.f, e.nps.nps, pen=pg.mkPen(self._colors[e.id], width=2.5), name=e.name)
-
     def _draw(self, tasks) -> None:
         th = self.theme
-        sp = self.spectrum_plot.getPlotItem()
         pp = self.profile_plot.getPlotItem()
-        for pi in (sp, pp):
-            pi.clear()
-            pi.legend.clear()
-        sp.setTitle("Task spectrum |T(f)| and after the TTF, |T(f)|·TTF(f)", color=th.plot_fg)
-        sp.setLabel("bottom", "Spatial frequency (mm⁻¹)", color=th.plot_fg)
-        sp.setLabel("left", "HU·mm²", color=th.plot_fg)
+        pp.clear()
+        pp.legend.clear()
         pp.setTitle("Contrast profile c(r)", color=th.plot_fg)
         pp.setLabel("bottom", "Distance from task centre (mm)", color=th.plot_fg)
         pp.setLabel("left", "Contrast (HU)", color=th.plot_fg)
         self.task_table.setRowCount(len(tasks))
-        f_max = 0.0
-        npss = [n for n in self.used_npss() if n.nps.fx is not None]
-        grid_f = None
-        if npss:                                       # plot at the first ticked NPS's frequencies (fy = 0)
-            fx = np.asarray(npss[0].nps.fx, float)
-            grid_f = fx[fx >= 0]
-            sp.setTitle(f"Task spectrum on the {npss[0].name} grid: |T(f)| and |T(f)|·TTF(f)", color=th.plot_fg)
         for i, (e, task) in enumerate(tasks):
             color = self._colors[e.id]
-            if grid_f is not None:
-                f = grid_f
-                nyq = float(f[-1])
-            else:
-                ps = e.ttf.psize if np.isfinite(e.ttf.psize) and e.ttf.psize > 0 else 0.5
-                nyq = 1 / (2 * ps)
-                f = np.arange(0, nyq + 1e-12, 1 / (DISPLAY_PAD * ps))
-            T = np.abs(task.radial_spectrum(f))
-            ttf = np.interp(f, e.ttf.f, e.ttf.ttf, left=float(e.ttf.ttf[0]), right=0.0)
-            sp.plot(f, T, pen=pg.mkPen(color, width=2.5), name=e.name)
-            sp.plot(f, T * ttf, pen=pg.mkPen(color, width=1.6, style=Qt.PenStyle.DashLine))
-            f_max = max(f_max, nyq)
             r = np.linspace(0, task.diameter * 0.75, 400)
             pp.plot(r, task.profile_at(r), pen=pg.mkPen(color, width=2.5), name=e.name)
+            t0 = float(task.radial_spectrum([0.0])[0])
             vals = (e.name, f"{task.contrast:.1f}", f"{task.diameter:g}",
                     task.profile + (f" (n = {task.n:g})" if task.profile == "designer" else ""),
-                    f"{task.fwhm:.2f}", f"{abs(T[0]):.1f}")
+                    f"{task.fwhm:.2f}", f"{abs(t0):.1f}")
             for j, v in enumerate(vals):
                 item = QTableWidgetItem(v)
                 if j == 0:
                     item.setForeground(pg.mkColor(color))
                 self.task_table.setItem(i, j, item)
-        sp.setXRange(0, f_max, padding=0.01)
         # task image of the selected TTF's task (or the first)
         sel = self.selected_entry()
         e, task = next(((e, t) for e, t in tasks if sel is not None and e.id == sel.id), tasks[0])
@@ -611,7 +579,7 @@ class DprimePanel(QWidget):
                                  f"{task.profile}, {task.pixel_size:g} mm pixels")
 
     def _clear_plots(self) -> None:
-        for p in (self.spectrum_plot, self.profile_plot):
+        for p in (self.profile_plot,):
             p.getPlotItem().clear()
             p.getPlotItem().legend.clear()
         self.image_item.clear()

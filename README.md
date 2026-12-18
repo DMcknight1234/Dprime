@@ -141,8 +141,7 @@ the exact (Bessel) disk spectrum integrated over the same square to within 0.5 %
 0.1 % for 5 mm (`tests/test_core.py`).
 
 Results: a table of d′ for each TTF × NPS pair (hover for the signal and noise integrals), a tasks table,
-plots of the task (on the first ticked NPS's frequency axis, with |T|·TTF dashed), contrast profile and
-radial NPS, and *Export d′ results…* to CSV.
+the task image and contrast profile, and *Export d′ results…* to CSV.
 
 Planned: NPWE / NPWi / NPWEi observers (eye filter, internal noise).
 
